@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "model_name": "Keyword baseline",
+      "model_path": "models/keywords.joblib",
+      "input_column": "markdown",
+      "feature_type": "keywords",
+      "augmentation": "original",
+      "score_method": "none"
+    },
+    {
+      "model_name": "Logistic regression (Markdown, word)",
+      "model_path": "models/logistic_markdown_word.joblib",
+      "input_column": "markdown",
+      "feature_type": "word_tfidf",
+      "augmentation": "original",
+      "score_method": "predict_proba"
+    },
+    {
+      "model_name": "Multinomial Naive Bayes (HTML, char)",
+      "model_path": "models/naive_bayes_html_char.joblib",
+      "input_column": "html",
+      "feature_type": "char_tfidf",
+      "augmentation": "original",
+      "score_method": "predict_proba"
+    },
+    {
+      "model_name": "Linear SVM (Markdown, char, augmented)",
+      "model_path": "models/linear_svm_markdown_char_augmented.joblib",
+      "input_column": "markdown",
+      "feature_type": "char_tfidf",
+      "augmentation": "augmented",
+      "score_method": "decision_function",
+      "threshold": 0.0,
+      "augmentation_metadata_path": "augmentation_inventory.csv"
+    }
+  ]
+}
