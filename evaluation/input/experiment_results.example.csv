@@ -1,1 +1,1 @@
-split,model_family,input_column,feature_type,augmentation,hyperparameters,f1,comparison_group
+run_id,family,model,view,features,augmentation,params_json,cv_pr_auc,val_f1,val_pr_auc,val_recall_at_1fpr,n_val,git_sha,comparison_group

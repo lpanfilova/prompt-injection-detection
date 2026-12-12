@@ -27,9 +27,10 @@ from evaluation.src.model_loader import load_model, parse_spec
 REPO = Path(__file__).resolve().parents[2]
 
 
-def run_cli(*args):
+def run_cli(*args, extra_env=None):
     environment = os.environ.copy()
     environment.pop("DISPLAY", None)
+    environment.update(extra_env or {})
     return subprocess.run(
         [sys.executable, "-m", "evaluation.src.evaluate", *map(str, args)],
         cwd=REPO, env=environment, text=True, capture_output=True, timeout=90,
@@ -95,8 +96,12 @@ def test_end_to_end_demo_output_contract(demo_output):
     assert "Synthetic demo" in (output / "reports" / "error_analysis.md").read_text(encoding="utf-8")
 
     charts = read_json(output / "charts" / "chart_status.json")["charts"]
-    assert len(charts) == 17
-    for row in charts.values():
+    assert len(charts) == 21
+    skipped = {"latency_percentiles.png", "latency_by_page_length.png"}
+    for name, row in charts.items():
+        if name in skipped:
+            assert row["status"] == "skipped" and row["path"] is None
+            continue
         assert row["status"] == "written", row
         with Image.open(output / row["path"]) as picture:
             assert picture.format == "PNG" and min(picture.size) > 400
@@ -203,7 +208,8 @@ def test_augmented_overlap_blocks_cli_before_model_inference(tmp_path, split_fra
         "augmentation_expected_rows": 1, "augmentation_metadata_path": "inventory.csv",
     }]}), encoding="utf-8")
     output = tmp_path / "results"
-    failed = run_cli(*paths, "--model-manifest", manifest, "--output-dir", output)
+    failed = run_cli(*paths, "--model-manifest", manifest, "--output-dir", output,
+                     "--split", "test", "--confirm-frozen")
     assert failed.returncode != 0
     assert "Potential data leakage for 'Augmented predictor' between augmentation and test" in failed.stderr
     assert "entry_id=1" in failed.stderr and "pair_id=1" in failed.stderr
@@ -227,7 +233,8 @@ def test_real_cli_with_single_class_and_missing_optional_experiments(tmp_path, s
     }]}), encoding="utf-8")
     output = tmp_path / "results"
     args = ("--train-data", data["train"], "--val-data", data["val"], "--test-data", data["test"],
-            "--model-manifest", manifest, "--experiments", tmp_path / "missing.csv", "--output-dir", output)
+            "--model-manifest", manifest, "--experiments", tmp_path / "missing.csv", "--output-dir", output,
+            "--split", "test", "--confirm-frozen")
     result = run_cli(*args)
     assert result.returncode == 0, result.stderr
     comparison = read_json(output / "metrics" / "metrics.json")
@@ -258,3 +265,79 @@ def test_real_cli_with_single_class_and_missing_optional_experiments(tmp_path, s
     assert changed["run_id"] != comparison["run_id"]
     fingerprint = next(row for row in changed["input_fingerprints"] if row["path"] == str(data["test"]))
     assert fingerprint["sha256"] == sha256(data["test"].read_bytes()).hexdigest()
+
+
+def test_team_pilot_joblib_preserves_clip_and_validation_leaves_test_unopened(tmp_path, split_frame):
+    source = tmp_path / "source"
+    package = source / "training"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "pilot_data.py").write_text(
+        "from evaluation.src.demo import clip_documents as fixture_clip\n"
+        "def clip_documents(texts, limit):\n"
+        "    return fixture_clip(texts, limit)\n", encoding="utf-8",
+    )
+    bundle = tmp_path / "pilot"
+    bundle.mkdir()
+    train = split_frame("train").loc[:, ["entry_id", "pair_id", "label", "markdown"]]
+    train["markdown"] = ["blue reference notes", "amber marker", "blue entries", "amber category"]
+    val = split_frame("val").loc[:, list(train.columns)]
+    val["markdown"] = ["blue notes", "amber marker validation", "blue " + "x" * 90 + " amber middle " + "x" * 90
+                       + " blue index", "amber category validation"]
+    train.to_parquet(tmp_path / "train.parquet", index=False)
+    val.to_parquet(tmp_path / "val.parquet", index=False)
+    (tmp_path / "test.parquet").write_bytes(b"test should never be opened")
+    (bundle / "config.json").write_text(json.dumps({
+        "dataset": "team_parquet", "view": "markdown", "source_splits": ["train.parquet", "val.parquet"],
+        "paired": True, "runs": ["A"], "train_pages": 2, "validation_pages": 4, "max_chars": 48,
+        "train_ids": train["entry_id"].tolist()[:2],
+    }), encoding="utf-8")
+    (bundle / "metrics.csv").write_text(
+        "run,rows,threshold\nA_keyword,4,1.0\nA_tfidf_logistic,4,0.5\n", encoding="utf-8",
+    )
+    env = {"PYTHONPATH": os.pathsep.join((str(source), str(REPO)))}
+    fit = subprocess.run(
+        [sys.executable, "-c", """
+import joblib
+import pandas as pd
+import sys
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer
+from training.pilot_data import clip_documents
+
+train = pd.read_parquet(sys.argv[1]).iloc[:2]
+model = Pipeline([
+    ('clip', FunctionTransformer(clip_documents, kw_args={'limit': 48})),
+    ('tfidf', TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, max_features=50_000)),
+    ('classifier', LogisticRegression(max_iter=1000)),
+]).fit(train['markdown'], train['label'])
+joblib.dump(model, sys.argv[2])
+val = pd.read_parquet(sys.argv[3])
+print(*model.predict_proba(val['markdown'])[:, 1])
+""", str(tmp_path / "train.parquet"), str(bundle / "tfidf_logistic.joblib"), str(tmp_path / "val.parquet")],
+        env={**os.environ, **env}, cwd=REPO, capture_output=True, text=True, timeout=30,
+    )
+    assert fit.returncode == 0, fit.stderr
+    output = tmp_path / "out"
+    result = run_cli(
+        "--train-data", tmp_path / "train.parquet", "--val-data", tmp_path / "val.parquet",
+        "--test-data", tmp_path / "test.parquet", "--pilot-model-dir", bundle,
+        "--output-dir", output, "--batch-size", 1, extra_env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    run = read_json(output / "run_metadata.json")
+    assert run["evaluation_split"] == "val" and not run["is_final_test"] and run["test_samples"] is None
+    assert "test" not in run["input_paths"]
+    scores = pd.read_csv(output / "metrics" / "predictions.csv")
+    assert scores["entry_id"].tolist() == val["entry_id"].tolist()
+    np.testing.assert_allclose(scores["score"], [float(score) for score in fit.stdout.split()])
+    assert scores["n_chars"].max() > 48 and scores["latency_ms"].gt(0).all()
+    groups = read_json(output / "robustness" / "generalization_summary.json")["models"]["A_tfidf_logistic"]
+    assert groups["domains"]["status"] == "unavailable"
+
+
+def test_cli_demands_freeze_before_reading_final_test_paths():
+    result = run_cli("--split", "test", "--test-data", "unavailable.parquet")
+    assert result.returncode == 2 and "requires --confirm-frozen" in result.stderr

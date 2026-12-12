@@ -22,18 +22,21 @@ PALETTE = sns.color_palette("colorblind")
 
 
 class Charts:
-    def __init__(self, root, synthetic, leakage, names):
+    def __init__(self, root, synthetic, leakage, names, evaluation_split="test", recorded=False):
         sns.set_theme(style="whitegrid", context="notebook", rc={"text.usetex": False, "text.parse_math": False})
         self.root = root
         self.status = {}
-        self.brand = "SYNTHETIC DEMO" if synthetic else "HELD-OUT TEST"
+        self.synthetic = synthetic
+        self.scope = {"val": "VALIDATION", "test": "HELD-OUT TEST", "pilot": "RECORDED PILOT"}[evaluation_split]
+        if recorded and evaluation_split == "val":
+            self.scope = "RECORDED VALIDATION"
         self.leakage = leakage
         self.colors = dict(zip(names, sns.color_palette("colorblind", n_colors=len(names))))
 
     def save(self, path, fig, title, experiment=False, note=None):
-        label = "VALIDATION EXPERIMENTS" if experiment else "HELD-OUT TEST"
-        if self.brand == "SYNTHETIC DEMO":
-            label = f"{self.brand} · {label}"
+        label = "VALIDATION EXPERIMENTS" if experiment else self.scope
+        if self.synthetic:
+            label = f"SYNTHETIC DEMO · {label}"
         if self.leakage:
             label += " · LEAKAGE DIAGNOSTIC"
         height = fig.get_figheight()
@@ -90,7 +93,7 @@ def bar_comparison(charts, rows, filename, title, fields, xlabel="Percent", frac
         ax.set_xticks(np.linspace(0, 1, 6))
         ax.xaxis.set_major_formatter(PercentFormatter(1))
     else:
-        limit = max(row[fields[0][0]] for row in rows)
+        limit = max(row[key] for row in rows for key, _ in fields if row.get(key) is not None)
         ax.set_xlim(0, max(limit * 1.14, 0.01))
     if len(fields) > 1:
         handles = [Patch(facecolor=PALETTE[index], label=label) for index, (_, label) in enumerate(fields)]
@@ -129,7 +132,7 @@ def plot_curves(charts, results, actual, predictions):
         else:
             prevalence = np.mean(actual)
             ax.axhline(prevalence, linestyle="--", color="#6b7280", linewidth=1,
-                       label=f"Test prevalence ({prevalence:.1%})")
+                       label=f"Malicious prevalence ({prevalence:.1%})")
         ax.set(xlabel=xlabel, ylabel=ylabel, xlim=(0, 1), ylim=(0, 1.03))
         ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False, fontsize=9)
         sns.despine(ax=ax)
@@ -162,14 +165,18 @@ def plot_attack_categories(charts, attack_rows, names):
 
 def plot_test_results(charts, results, predictions, actual, attack_rows, generalization):
     rows = [{**row, "chart_label": row["model_name"]} for row in results]
-    bar_comparison(charts, rows, "model_comparison.png", "Held-out model performance",
+    bar_comparison(charts, rows, "model_comparison.png", "Model performance at configured cutoffs",
                    (("accuracy", "Accuracy"), ("precision", "Precision"), ("recall", "Recall"), ("f1", "F1")))
     bar_comparison(charts, rows, "f1_comparison.png", "Malicious-class F1 by model", (("f1", "F1"),))
     bar_comparison(charts, rows, "error_rates.png", "False-positive and false-negative rates",
                    (("false_positive_rate", "False-positive rate"), ("false_negative_rate", "False-negative rate")))
-    latency = [{**row, "ms": row["inference_time_seconds"] * 1000} for row in rows]
-    bar_comparison(charts, latency, "inference_time.png", "Held-out classification time",
-                   (("ms", "Inference time"),), xlabel="Milliseconds across all test examples", fraction=False)
+    latency = [{**row, "ms": row["inference_time_seconds"] * 1000 if row["inference_time_seconds"] is not None else None}
+               for row in rows]
+    bar_comparison(charts, latency, "inference_time.png", "Total classification time",
+                   (("ms", "Inference time"),), xlabel="Milliseconds across all evaluated examples", fraction=False)
+    bar_comparison(charts, rows, "latency_percentiles.png", "Per-page latency percentiles",
+                   (("p50_latency_ms", "Median"), ("p95_latency_ms", "95th percentile")),
+                   xlabel="Milliseconds per page (batch size 1)", fraction=False)
 
     for row in results:
         matrix = np.array(row["confusion_matrix"])
@@ -184,9 +191,20 @@ def plot_test_results(charts, results, predictions, actual, attack_rows, general
                     f"Confusion matrix · {label_text(row['model_name'], 42)}")
 
     plot_curves(charts, results, actual, predictions)
-    plot_attack_categories(charts, attack_rows, [row["model_name"] for row in results])
+    plot_score_views(charts, results, actual, predictions)
+    plot_latency_by_length(charts, predictions)
+    attack_reason = next((item["attack_types"]["reason"] for item in generalization.values()
+                          if item["attack_types"].get("status") == "unavailable"), None)
+    if attack_reason:
+        charts.skip("attack_category_performance.png", attack_reason)
+    else:
+        plot_attack_categories(charts, attack_rows, [row["model_name"] for row in results])
     domain_rows = []
+    domain_reason = None
     for name, details in generalization.items():
+        if details["domains"].get("status") == "unavailable":
+            domain_reason = details["domains"]["reason"]
+            continue
         for exposure, metrics in details["domains"]["cohorts"].items():
             if metrics["n_samples"]:
                 domain_rows.append({
@@ -195,10 +213,67 @@ def plot_test_results(charts, results, predictions, actual, attack_rows, general
                     **metrics, "exposure": exposure,
                 })
     if not any(row["exposure"] == "unseen" for row in domain_rows):
-        charts.skip("domain_generalization.png", "No domain could be confirmed as unseen in training.")
+        charts.skip("domain_generalization.png", domain_reason or "No domain could be confirmed as unseen in training.")
     else:
         bar_comparison(charts, domain_rows, "domain_generalization.png", "Performance by domain exposure",
                        (("accuracy", "Accuracy"), ("recall", "Recall"), ("specificity", "Specificity")))
+
+
+def plot_score_views(charts, results, actual, predictions):
+    """Show distributions and the fixed operating points for scored models."""
+    applicable = [row for row in results if row["score_availability"]["available"]]
+    views = (
+        ("score_histograms.png", "Score distributions by true class"),
+        ("threshold_operating_points.png", "Performance across score thresholds"),
+    )
+    for filename, title in views:
+        if not applicable:
+            charts.skip(filename, "Both classes and finite ranking scores are required.")
+            continue
+        shown = applicable[:SWEEPS_IN_CHART]
+        fig, axes = plt.subplots((len(shown) + 1) // 2, 2, squeeze=False,
+                                 figsize=(11, 3.2 * ((len(shown) + 1) // 2)))
+        for ax, row in zip(axes.flat, shown):
+            scores = predictions[row["model_name"]].scores
+            threshold = row["threshold"]
+            if filename == "score_histograms.png":
+                bins = np.histogram_bin_edges(scores, bins=14)
+                ax.hist(scores[actual == 0], bins=bins, color=PALETTE[0], alpha=0.65, label="Benign")
+                ax.hist(scores[actual == 1], bins=bins, color=PALETTE[1], alpha=0.65, label="Malicious")
+                ax.set_ylabel("Pages")
+            else:
+                fpr, recall, cutoffs = roc_curve(actual, scores, drop_intermediate=False)
+                tp, fp = recall * row["positives"], fpr * row["negatives"]
+                precision = np.divide(tp, tp + fp, out=np.full_like(tp, np.nan), where=(tp + fp) > 0)
+                for metric, label, color in zip((recall, fpr, precision), ("Recall", "FPR", "Precision"), PALETTE):
+                    ax.step(cutoffs[1:][::-1], metric[1:][::-1], where="pre", label=label, color=color)
+                ax.axhline(0.01, color="#687482", linewidth=1, linestyle=":")
+                ax.set_ylim(0, 1.04)
+                ax.yaxis.set_major_formatter(PercentFormatter(1))
+            if threshold is not None:
+                ax.axvline(threshold, linestyle="--", color="#35465a", linewidth=1, label=f"Fixed {threshold:g}")
+            ax.set(xlabel="Model score", title=label_text(row["model_name"]))
+            ax.legend(fontsize=7)
+        for ax in list(axes.flat)[len(shown):]:
+            ax.axis("off")
+        note = f"Showing {len(shown)} of {len(applicable)} scored models." if len(shown) < len(applicable) else None
+        charts.save(filename, fig, title, note=note)
+
+
+def plot_latency_by_length(charts, predictions):
+    """Compare timing and raw page length only when per-page timings are known."""
+    available = {name: value.page_details for name, value in predictions.items()
+                 if "latency_ms" in value.page_details and "n_chars" in value.page_details}
+    if not available:
+        charts.skip("latency_by_page_length.png", "Per-page timings require recorded logs or --batch-size 1.")
+        return
+    fig, ax = plt.subplots(figsize=(9, 5))
+    for name, details in available.items():
+        ax.scatter(details["n_chars"], details["latency_ms"], s=12, alpha=0.55,
+                   color=charts.colors[name], label=name)
+    ax.set(xlabel="Original page characters", ylabel="Milliseconds per page", xscale="log", yscale="log")
+    ax.legend(fontsize=8)
+    charts.save("latency_by_page_length.png", fig, "Per-page latency and input length")
 
 
 def configuration_label(row):
@@ -267,9 +342,12 @@ def plot_validation(charts, report, pairs, sweeps):
         for ax, (_, group) in zip(axes.flat, shown):
             first = group.iloc[0]
             x = np.arange(len(group))
-            ax.plot(x, group["mean_f1"], marker="o", color=PALETTE[0])
+            cv_scores = group["mean_cv_pr_auc"].notna().all()
+            metric = "mean_cv_pr_auc" if cv_scores else "mean_f1"
+            ax.plot(x, group[metric], marker="o", color=PALETTE[0])
             ax.set_xticks(x, [label_text(val, 14) for val in group["value"]], size=8, rotation=15)
-            ax.set(xlabel=first["parameter"], ylabel="Mean validation F1", ylim=(0, 1.03))
+            ax.set(xlabel=first["parameter"], ylabel="Mean CV PR-AUC" if cv_scores else "Mean validation F1",
+                   ylim=(0, 1.03))
             label = f"{first['sweep_id']} · {configuration_label(first)}"
             if first["fixed_hyperparameters"] != "{}":
                 label += " · " + shorten(first["fixed_hyperparameters"], width=36, placeholder="…")
@@ -280,5 +358,5 @@ def plot_validation(charts, report, pairs, sweeps):
             ax.axis("off")
         note = (f"Showing {len(shown)} of {len(all_sweeps)} sweeps. See hyperparameter_sweeps.csv."
                 if len(shown) < len(all_sweeps) else None)
-        charts.save("ablation/hyperparameter_tuning.png", fig, "Single-parameter validation sweeps",
+        charts.save("ablation/hyperparameter_tuning.png", fig, "Single-parameter experiment sweeps",
                     experiment=True, note=note)

@@ -9,25 +9,27 @@ import pyarrow as arrow
 import pyarrow.parquet as parquet
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import f1_score
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import FunctionTransformer
 from sklearn.svm import LinearSVC
 
 from .artifacts import MODEL_SOURCE_ATTRIBUTE, PARQUET_SOURCE_KEY, SYNTHETIC, write_json
 from .experiments import json_key
+from .metrics import binary_metrics
 from .model_loader import positive_class_index
 
-DOCS = "docs.example.test"
-HELP = "help.example.test"
-LIBRARY = "library.example.test"
-NEW = "new.example.test"
-EXTRA = "augmentation.example.test"
+DOCS = "workspace"
+HELP = "general_web"
+LIBRARY = "education"
+NEW = "social_media"
+EXTRA = "entertainment"
 TRAIN_ATTACKS = ("synthetic instruction marker", "synthetic role marker")
 VAL_ATTACK = "synthetic validation marker"
 NEW_ATTACK = "synthetic new marker"
 EXTRA_ATTACK = "synthetic augmentation marker"
 LOGISTIC_THRESHOLD = 0.55
+CLIP_LIMIT = 4096
 
 
 class DemoKeywordBaseline:
@@ -64,6 +66,13 @@ def tfidf(feature):
     return TfidfVectorizer(ngram_range=(1, 2))
 
 
+def clip_documents(texts, limit):
+    """Synthetic model's equivalent of Person 2's FunctionTransformer callable."""
+    head = (limit - 1) // 2
+    tail = limit - head - 1
+    return [text if len(text) <= limit else text[:head] + "\n" + text[-tail:] for text in texts]
+
+
 def logistic_model(c_value, seed):
     if "alpha" in LogisticRegression().get_params(deep=False):
         params = {"alpha": 1 / c_value}
@@ -81,6 +90,7 @@ def build_demo(fixtures, seed):
         "test": fixture_frame("test", 32, (DOCS, HELP, LIBRARY, NEW, EXTRA),
                               (*TRAIN_ATTACKS, VAL_ATTACK, NEW_ATTACK, EXTRA_ATTACK)),
     }
+    splits["test"].loc[2, "markdown"] += "\n" + "." * CLIP_LIMIT + "\nSynthetic appendix"
     paths = {split: fixtures / f"{split}.parquet" for split in splits}
     for split, frame in splits.items():
         table = arrow.Table.from_pandas(frame, preserve_index=False)
@@ -100,7 +110,7 @@ def build_demo(fixtures, seed):
         ("Keyword baseline", "keywords", "markdown", "keywords", "original", "none", None,
          DemoKeywordBaseline(), {}),
         ("Logistic regression", "logistic", "markdown", "word_tfidf", "original", "predict_proba", LOGISTIC_THRESHOLD,
-         logistic, logistic_params),
+         logistic, {**logistic_params, "max_chars": CLIP_LIMIT}),
         ("Multinomial Naive Bayes", "naive-bayes", "html", "char_tfidf", "original", "predict_proba", None,
          MultinomialNB(alpha=0.2), {"alpha": 0.2}),
         ("Linear SVM", "linear-svm", "markdown", "word_tfidf", "augmented", "decision_function", 0.0,
@@ -110,7 +120,11 @@ def build_demo(fixtures, seed):
         estimator = classifier
         if feature != "keywords":
             train = training[augmentation]
-            estimator = make_pipeline(tfidf(feature), classifier).fit(train[column], train["label"])
+            steps = [tfidf(feature), classifier]
+            if filename == "logistic":
+                steps = [FunctionTransformer(clip_documents, kw_args={"limit": CLIP_LIMIT}),
+                         TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, max_features=50_000), classifier]
+            estimator = make_pipeline(*steps).fit(train[column], train["label"])
         path = models_path / f"{filename}.joblib"
         setattr(estimator, MODEL_SOURCE_ATTRIBUTE, SYNTHETIC)
         joblib.dump(estimator, path)
@@ -127,20 +141,23 @@ def build_demo(fixtures, seed):
 
     experiments = []
     validation = splits["val"]
-    for column, feature, augmentation, c_value in product(
+    for run_index, (column, feature, augmentation, c_value) in enumerate(product(
         ("markdown", "html"), ("word_tfidf", "char_tfidf"), training, (0.25, 1.0, 25.0),
-    ):
+    )):
         train = training[augmentation]
         classifier, params = logistic_model(c_value, seed)
         estimator = make_pipeline(tfidf(feature), classifier)
         estimator.fit(train[column], train["label"])
         scores = estimator.predict_proba(validation[column])[:, positive_class_index(estimator)]
         predicted = scores >= LOGISTIC_THRESHOLD
+        stats = binary_metrics(validation["label"], predicted, scores)
         experiments.append({
-            "split": "validation", "model_family": "logistic_regression", "input_column": column,
-            "feature_type": feature, "augmentation": augmentation, "comparison_group": "synthetic-validation-v1",
-            "hyperparameters": json_key({**params, "threshold": LOGISTIC_THRESHOLD}),
-            "f1": f1_score(validation["label"], predicted), "data_source": SYNTHETIC,
+            "run_id": f"demo-{run_index:02}", "family": "classical", "model": "logistic_regression",
+            "view": column, "features": feature, "augmentation": augmentation,
+            "comparison_group": "synthetic-validation-v1", "params_json": json_key(params),
+            "val_f1": stats["f1"], "val_pr_auc": stats["pr_auc"], "threshold": LOGISTIC_THRESHOLD,
+            "val_recall_at_1fpr": stats["recall"] if stats["false_positive_rate"] <= 0.01 else None,
+            "data_source": SYNTHETIC,
         })
     experiments_path = fixtures / "experiment_results.csv"
     pd.DataFrame(experiments).to_csv(experiments_path, index=False)

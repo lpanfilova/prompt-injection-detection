@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from .metrics import divide
+from .model_loader import PROBABILITY_METHODS
 
 ERROR_FIELDS = (
     "entry_id", "pair_id", "domain", "attack_type", "actual_label", "predicted_label",
@@ -47,7 +48,7 @@ def analyze_errors(specs, test, predictions, domain_rows, attack_rows, output):
         ignore_index=True,
     )
     probabilities = {
-        spec.model_name for spec in specs if spec.score_method == "predict_proba"
+        spec.model_name for spec in specs if spec.score_method in PROBABILITY_METHODS
     }
     high_confidence = errors[
         errors["model_name"].isin(probabilities)

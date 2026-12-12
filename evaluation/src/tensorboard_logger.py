@@ -26,7 +26,8 @@ def log_scalars(writer, prefix, values):
 
 def log_run(root, run, results, generalization, charts):
     logs = root / "tensorboard" / run["run_id"]
-    context = {key: run[key] for key in ("run_id", "data_source", "seed", "batch_size", "has_leakage")}
+    context = {key: run[key] for key in ("run_id", "git_sha", "data_source", "evaluation_split", "prediction_source", "is_final_test",
+                                        "seed", "batch_size", "has_leakage")}
     with SummaryWriter(str(logs / "comparison")) as writer:
         log_text(writer, "run/context", context)
         for name, artifact in charts.items():
@@ -39,12 +40,14 @@ def log_run(root, run, results, generalization, charts):
             log_text(writer, "run/context", context)
             log_text(writer, "model/configuration", run["models_by_name"][name])
             log_text(writer, "metrics/continuous_score_availability", result["score_availability"])
-            log_scalars(writer, "test", {
+            log_scalars(writer, run["evaluation_split"], {
                 key: value for key, value in result.items() if key != "threshold"
             })
             log_png(writer, "charts/confusion_matrix", root / "charts" / "confusion_matrices" / f"{model_id}.png")
             log_text(writer, "robustness/summary", generalization[name])
             for kind, analysis in generalization[name].items():
+                if analysis.get("status") == "unavailable":
+                    continue
                 for exposure, metrics in analysis["cohorts"].items():
                     log_scalars(writer, f"robustness/{kind}/{exposure}", metrics)
                 log_scalars(writer, f"robustness/{kind}/unseen_in_train_and_val",

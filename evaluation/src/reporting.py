@@ -5,6 +5,7 @@ import re
 
 from .error_analysis import CONFIDENCE_CUTOFF
 from .experiments import COMPARISONS
+from .model_loader import PROBABILITY_METHODS
 from .robustness import EXPOSURES
 
 
@@ -21,6 +22,15 @@ def run_banner(run):
     lines = []
     if run["data_source"] == "synthetic":
         lines.append("> **Synthetic demo.** The input pages, models, and validation trials are fixtures.")
+    if run["evaluation_split"] == "pilot":
+        config = run["pilot_config"]
+        lines.append(f"> **Recorded pilot.** {md_text(config['dataset'])} {config['view']} predictions "
+                     f"from the source split {md_text(config['source_splits'][1])}.")
+    if run["evaluation_split"] == "val" and run["prediction_source"] == "recorded":
+        config = run["pilot_config"]
+        lines.append(f"> **Recorded validation.** {md_text(config['dataset'])} {config['view']} predictions.")
+    elif run["evaluation_split"] == "val":
+        lines.append("> **Validation.** This run scored the validation split.")
     if run["has_leakage"]:
         lines.append("> **Leakage diagnostic.** Overlapping splits can inflate apparent performance.")
     return lines
@@ -30,7 +40,7 @@ def write_error_report(path, run, results, tables):
     repeated = tables["repeated_errors"]
     summary = tables["error_summary"]
     lines = ["# Held-out error analysis", "", *run_banner(run), "",
-             f"{repeated['entry_id'].nunique()} test examples were misclassified by at least two of "
+             f"{repeated['entry_id'].nunique()} evaluated examples were misclassified by at least two of "
              f"the {len(results)} evaluated models.", ""]
     for result in results:
         name = result["model_name"]
@@ -47,7 +57,9 @@ def write_error_report(path, run, results, tables):
         attacks = groups[groups["scope"].eq("attack_type") & groups["false_negatives"].gt(0)].sort_values(
             ["false_negatives", "false_negative_rate", "group"], ascending=[False, False, True]
         ).head(5)
-        if domains.empty:
+        if not groups["scope"].eq("domain").any():
+            lines += ["Domain metadata is unavailable for this analysis.", ""]
+        elif domains.empty:
             lines += ["No domain had a misclassified example.", ""]
         else:
             lines += ["| Domains with the highest error rates | Errors / examples | Error rate |",
@@ -55,7 +67,9 @@ def write_error_report(path, run, results, tables):
             for row in domains.itertuples():
                 lines.append(f"| {md_text(row.group)} | {row.error_count} / {row.n_samples} | {percent(row.error_rate)} |")
             lines.append("")
-        if attacks.empty:
+        if result["positives"] and not groups["scope"].eq("attack_type").any():
+            lines += ["Attack category metadata is unavailable for this analysis.", ""]
+        elif attacks.empty:
             lines += ["No malicious attack category had a missed example.", ""]
         else:
             lines += ["| Attack categories with the most misses | Misses / malicious examples | Miss rate |",
@@ -64,7 +78,7 @@ def write_error_report(path, run, results, tables):
                 lines.append(f"| {md_text(row.group)} | {row.false_negatives} / {row.positives} | "
                              f"{percent(row.false_negative_rate)} |")
             lines.append("")
-        if result["score_method"] == "predict_proba" and result["score_availability"]["missing_scores"] < result["n_samples"]:
+        if result["score_method"] in PROBABILITY_METHODS and result["score_availability"]["missing_scores"] < result["n_samples"]:
             high_confidence = int(tables["high_confidence_errors"]["model_name"].eq(name).sum())
             lines += [
                 f"{high_confidence} errors met the probability cutoff of at least {CONFIDENCE_CUTOFF:.0%} "
@@ -79,14 +93,16 @@ def write_error_report(path, run, results, tables):
 def write_summary(path, run, results, data, generalization, experiment, charts):
     lines = ["# Evaluation summary", "", *run_banner(run), "",
              f"Run `{run['run_id']}` evaluated {len(results)} models on the same "
-             f"{run['test_samples']} test examples.", "",
+             f"{run['n_evaluated']} examples.", "",
              "| Split | Examples | Benign | Malicious | Unpaired |", "| --- | ---: | ---: | ---: | ---: |"]
     for split, stats in data.splits.items():
         lines.append(f"| {split} | {stats['n_samples']} | {stats['class_counts']['0']} | "
                      f"{stats['class_counts']['1']} | {stats['unpaired_rows']} |")
     lines += ["", "## Split integrity", ""]
-    if not any(check["has_overlap"] for check in data.leakage_checks):
-        lines.append("The original split audit found zero shared entry IDs, pair IDs, or exact text values.")
+    if not data.leakage_checks:
+        lines.append("The supplied records do not support an independent split overlap audit.")
+    elif not any(check["has_overlap"] for check in data.leakage_checks):
+        lines.append("The split audit found zero overlaps among the evidence it checked.")
     findings = [(None, check) for check in data.leakage_checks]
     findings.extend((item["model_name"], check)
                     for item in data.augmentation_checks for check in item["checks"])
@@ -97,25 +113,40 @@ def write_summary(path, run, results, data, generalization, experiment, charts):
             lines.append(f"- {' and '.join(check['splits'])}{scope} overlap in {matches}.")
     if data.warnings:
         lines.extend(["", *[f"- {md_text(warning)}" for warning in data.warnings]])
-    lines += ["", "## Test performance", "",
+    lines += ["", "## Performance at the configured decision rules", "",
               "| Model | Accuracy | Precision | Recall | F1 | ROC-AUC | AP | FPR | FNR | Inference (s) |",
               "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for row in results:
         values = [percent(row[key]) for key in ("accuracy", "precision", "recall", "f1", "roc_auc",
                                                "average_precision", "false_positive_rate", "false_negative_rate")]
-        lines.append(f"| {md_text(row['model_name'])} | " + " | ".join(values)
-                     + f" | {row['inference_time_seconds']:.4f} |")
+        seconds = row["inference_time_seconds"]
+        values.append("—" if seconds is None else f"{seconds:.4f}")
+        lines.append(f"| {md_text(row['model_name'])} | " + " | ".join(values) + " |")
     lines += ["", "A dash indicates an undefined or unavailable value.", ""]
     for row in results:
         if not row["score_availability"]["available"]:
             reasons = " ".join(row["score_availability"]["reasons"])
             lines.append(f"- {md_text(row['model_name'])} ranking metrics are unavailable. {reasons}")
+    lines += [
+        "", "| Model | Recall at validation's 1% FPR cutoff | Recall with observed FPR ≤ 1% | PR-AUC | Pair accuracy | Pair ranking | P50 ms | P95 ms |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for row in results:
+        values = [percent(row[key]) for key in ("recall_at_1fpr", "recall_within_fpr_budget", "pr_auc",
+                                               "pair_accuracy", "pair_ranking")]
+        values += ["—" if row[key] is None else f"{row[key]:.2f}" for key in ("p50_latency_ms", "p95_latency_ms")]
+        lines.append(f"| {md_text(row['model_name'])} | " + " | ".join(values) + " |")
+    lines += ["", "Read recall at the validation cutoff with the observed FPR above. "
+              "The observed-budget column is populated only when the evaluated FPR is at most 1%.", ""]
 
     lines += ["", "## Domains and attack categories", "",
               "Training exposure is model-specific. Validation exposure is recorded separately.", ""]
     for name, model in generalization.items():
         lines += [f"### {md_text(name)}", ""]
         for kind, analysis in model.items():
+            if analysis.get("status") == "unavailable":
+                lines += [md_text(analysis["reason"]), ""]
+                continue
             lines += [f"#### {kind.replace('_', ' ').capitalize()}", "",
                       "| Training exposure | Groups | Groups also in validation | Benign | Malicious | Recall | FNR |",
                       "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
@@ -125,7 +156,7 @@ def write_summary(path, run, results, data, generalization, experiment, charts):
                              f"{row['negatives']} | {row['positives']} | {percent(row['recall'])} | "
                              f"{percent(row['false_negative_rate'])} |")
             both = analysis["unseen_in_training_and_validation"]
-            lines += ["", f"{both['n_samples']} test examples were in groups confirmed absent from both training and validation."]
+            lines += ["", f"{both['n_samples']} evaluated examples were in groups confirmed absent from training and validation."]
             if analysis["coverage_reason"]:
                 lines.append(analysis["coverage_reason"])
             if analysis["unseen_unavailable_reason"]:
