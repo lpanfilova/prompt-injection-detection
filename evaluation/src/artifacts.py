@@ -107,7 +107,7 @@ def publish(stage, output):
 
 
 @contextmanager
-def staged_run(output: Path, data_source: str):
+def staged_run(output: Path, data_source: str, *, evaluation_split="test", prediction_source="live"):
     """Serialize writers to this destination and preserve the last successful run on failure."""
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".evaluation.lock").open("a") as lock:
@@ -121,8 +121,11 @@ def staged_run(output: Path, data_source: str):
                 prior = read_json(output / METADATA)
             except (OSError, ValueError):
                 prior = {}
+            legacy_source = "recorded" if evaluation_split == "pilot" else "live"
             if (not isinstance(prior, dict) or prior.get("producer") != PRODUCER
-                    or prior.get("data_source") != data_source):
+                    or prior.get("data_source") != data_source
+                    or prior.get("evaluation_split", "test") != evaluation_split
+                    or prior.get("prediction_source", legacy_source) != prediction_source):
                 raise ValueError(
                     f"{output} contains artifacts without a matching evaluation marker. "
                     "Choose a separate --output-dir."

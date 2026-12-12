@@ -161,3 +161,30 @@ def test_malformed_csv_alignment_is_explained_and_skipped(tmp_path, line):
     assert report["status"] == "skipped"
     assert "line 2" in report["reason"] and "Quote fields containing commas" in report["reason"]
     assert pairs.empty and sweeps.empty
+
+
+def test_team_validation_grid_normalizes_actual_planned_columns_and_keeps_cv_metrics(tmp_path):
+    base = {
+        "family": "classical", "model": "lr", "view": "markdown", "features": "word", "augmentation": "false",
+        "params_json": '{"C":1}', "val_pr_auc": 0.78, "val_recall_at_1fpr": 0.2, "git_sha": "training",
+        "n_val": 100, "split": "val",
+    }
+    rows = [dict(base, cv_pr_auc=0.76, val_f1=0.6),
+            dict(base, cv_pr_auc=0.81, val_f1=0.7, view="html"),
+            dict(base, cv_pr_auc=0.85, val_f1=0.75, params_json='{"C":2}'),
+            dict(base, cv_pr_auc=0.99, val_f1=1.0, split="test")]
+    path = tmp_path / "experiments.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    report, pairs, sweeps = analyze_experiments(path, tmp_path)
+    assert report["validation_rows"] == 3 and report["ignored_non_validation_rows"] == 1
+    assert pairs.iloc[0]["right_minus_left_f1"] == pytest.approx(0.1)
+    assert sweeps["mean_cv_pr_auc"].tolist() == pytest.approx([0.76, 0.85])
+    assert pd.read_csv(tmp_path / "validation_results.csv")["val_recall_at_1fpr"].tolist() == [0.2] * 3
+
+
+def test_public_pilot_metrics_are_not_used_for_validation_tuning(tmp_path):
+    path = tmp_path / "metrics.csv"
+    path.write_text("run,rows,threshold,f1\nA_keyword,200,1.0,0.5\n", encoding="utf-8")
+    report, pairs, sweeps = analyze_experiments(path, tmp_path)
+    assert report["status"] == "skipped" and "pilot scores" in report["reason"]
+    assert pairs.empty and sweeps.empty

@@ -13,6 +13,8 @@ from .model_loader import augmentation_kind
 BASE_SETTINGS = ("model_family", "input_column", "feature_type", "augmentation", "comparison_group")
 SETTINGS = (*BASE_SETTINGS, "hyperparameters")
 REQUIRED = ("split", "model_family", "input_column", "feature_type", "augmentation", "hyperparameters", "f1")
+TEAM_REQUIRED = ("family", "model", "view", "features", "augmentation", "params_json", "val_f1")
+TEAM_METRICS = ("cv_pr_auc", "val_pr_auc", "val_recall_at_1fpr")
 COMPARISONS = {
     "markdown_vs_html": ("input_column", "markdown", "html", "Markdown vs. HTML"),
     "word_vs_char": ("feature_type", "word_tfidf", "char_tfidf", "Word vs. character TF-IDF"),
@@ -23,7 +25,7 @@ PAIRS_FIELDS = (
     "right_minus_left_f1", "left_runs", "right_runs",
 )
 SWEEP_FIELDS = (
-    "sweep_id", *BASE_SETTINGS, "parameter", "fixed_hyperparameters", "value", "mean_f1", "runs",
+    "sweep_id", *BASE_SETTINGS, "parameter", "fixed_hyperparameters", "value", "mean_f1", "mean_cv_pr_auc", "runs",
 )
 FEATURE_ALIASES = {
     "word": "word_tfidf", "character": "char_tfidf", "char": "char_tfidf",
@@ -39,6 +41,18 @@ def validation_rows(path, *, allow_synthetic=False):
     if path.suffix.lower() != ".csv":
         raise ValueError("Expected a validation experiment .csv.")
     frame = read_table(path, allow_synthetic=allow_synthetic)
+    team_schema = set(TEAM_REQUIRED) <= set(frame)
+    if team_schema:
+        frame = frame.assign(input_column=frame["view"], feature_type=frame["features"],
+                             hyperparameters=frame["params_json"], f1=frame["val_f1"],
+                             model_family=frame["family"].str.strip() + "/" + frame["model"].str.strip())
+        if "split" not in frame:
+            frame["split"] = "val"  # Team table fields are explicitly validation-prefixed.
+        if "comparison_group" not in frame and {"git_sha", "n_val"} <= set(frame):
+            valid = frame["git_sha"].ne("") & frame["n_val"].ne("")
+            frame["comparison_group"] = (frame["git_sha"] + "/val-" + frame["n_val"]).where(valid, "")
+    elif {"run", "rows", "threshold", "f1"} <= set(frame) and "split" not in frame:
+        raise ValueError("Pilot metrics.csv contains fixed-cutoff pilot scores. Supply the validation experiment grid.")
     require_columns(frame, REQUIRED, path)
     result = []
     validation = frame["split"].str.strip().str.lower().isin(("val", "validation"))
@@ -47,8 +61,11 @@ def validation_rows(path, *, allow_synthetic=False):
             family = row["model_family"].strip()
             column = row["input_column"].strip().lower()
             feature = row["feature_type"].strip().lower()
-            augmentation = augmentation_kind(row["augmentation"])
-            if not family or not feature or column not in ("markdown", "html"):
+            aliases = {"none": "original", "false": "original", "0": "original", "true": "augmented", "1": "augmented"}
+            setting = row["augmentation"].strip().lower()
+            augmentation = augmentation_kind(aliases.get(setting, setting))
+            if (not family or not feature or column not in ("markdown", "html")
+                    or (team_schema and not (row["family"].strip() and row["model"].strip()))):
                 raise ValueError("Provide model_family, feature_type, and a Markdown or HTML input_column.")
             params = json.loads(
                 row["hyperparameters"], parse_constant=reject_json_constant,
@@ -64,11 +81,22 @@ def validation_rows(path, *, allow_synthetic=False):
                 "feature_type": FEATURE_ALIASES.get(feature, feature), "augmentation": augmentation,
                 "comparison_group": row.get("comparison_group", "").strip(),
                 "hyperparameters": json_key(params), "f1": f1,
+                **{key: unit_metric(row.get(key, ""), key) for key in TEAM_METRICS},
             })
         except (TypeError, ValueError) as exc:
             # +2 accounts for the header and human-facing 1-based numbering.
             raise ValueError(f"Experiment data record {index + 2}: {exc}") from exc
-    return pd.DataFrame(result, columns=[*SETTINGS, "f1"]), int((~validation).sum())
+    return pd.DataFrame(result, columns=[*SETTINGS, "f1", *TEAM_METRICS]), int((~validation).sum())
+
+
+def unit_metric(value, name):
+    """Parse an optional reported score on the unit interval."""
+    if value == "":
+        return None
+    number = float(value)
+    if not 0 <= number <= 1:
+        raise ValueError(f"{name} must be finite and in [0, 1].")
+    return number
 
 
 def matched_configurations(frame, comparison):
@@ -114,7 +142,7 @@ def hyperparameter_sweeps(frame):
         values = json.loads(row["hyperparameters"])
         for parameter, value in values.items():
             fixed = {key: val for key, val in values.items() if key != parameter}
-            sweeps[(settings, parameter, json_key(fixed))][json_key(value)].append(row["f1"])
+            sweeps[(settings, parameter, json_key(fixed))][json_key(value)].append((row["f1"], row["cv_pr_auc"]))
     rows = []
     count = 0
     for (settings, parameter, fixed), trials in sorted(sweeps.items()):
@@ -122,10 +150,12 @@ def hyperparameter_sweeps(frame):
             continue
         count += 1
         for value, scores in sorted(trials.items(), key=lambda item: value_order(item[0])):
+            cv_scores = [cv for _, cv in scores if pd.notna(cv)]
             rows.append({
                 "sweep_id": f"sweep-{count:03d}", **dict(zip(BASE_SETTINGS, settings)),
                 "parameter": parameter, "fixed_hyperparameters": fixed, "value": value,
-                "mean_f1": mean(scores), "runs": len(scores),
+                "mean_f1": mean(f1 for f1, _ in scores),
+                "mean_cv_pr_auc": mean(cv_scores) if len(cv_scores) == len(scores) else None, "runs": len(scores),
             })
     return rows, count
 
@@ -134,6 +164,7 @@ def analyze_experiments(path, output, *, allow_synthetic=False):
     report = {"status": "skipped", "reason": None, "validation_rows": 0, "ignored_non_validation_rows": 0,
               "validation_f1_ranges": [], "matched_comparisons": {}, "hyperparameter_sweeps": 0, "warnings": []}
     pairs, sweeps = [], []
+    frame = pd.DataFrame(columns=[*SETTINGS, "f1", *TEAM_METRICS])
     if path is None or not path.is_file():
         report["reason"] = "Optional validation experiment CSV was not supplied or does not exist."
     else:
@@ -168,4 +199,5 @@ def analyze_experiments(path, output, *, allow_synthetic=False):
     sweeps_table = pd.DataFrame(sweeps, columns=SWEEP_FIELDS)
     pairs_table.to_csv(output / "matched_configurations.csv", index=False)
     sweeps_table.to_csv(output / "hyperparameter_sweeps.csv", index=False)
+    frame.to_csv(output / "validation_results.csv", index=False)
     return report, pairs_table, sweeps_table

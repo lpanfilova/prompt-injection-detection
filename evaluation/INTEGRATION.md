@@ -1,41 +1,52 @@
-# Inputs and handoff for model evaluation
+# Team handoff for model evaluation
 
-The evaluator consumes frozen training artifacts and immutable Parquet splits. The paths below are relative to the repository root. Pass CLI arguments to use a different staging layout.
+Person 2's pilot, detector loader, and v0 validation export are in `training/` on `main`. The committed BrowseSafe-Bench HTML results verify the reporting path for four pilot runs and the later v0 validation run. The final team-data experiment needs prepared splits, fitted model files, and validation-selected decision rules. [Training implementation](https://github.com/lpanfilova/prompt-injection-detection/tree/ec91ab2/training) · [Shared contracts](https://github.com/lpanfilova/prompt-injection-detection/blob/ec91ab2/PLAN.md#6-shared-contracts)
 
-## Person 1 supplies data
+## Person 1 supplies the prepared splits
 
-| Deliverable | Needed for |
+| Local input | Needed for |
 | --- | --- |
-| `data/output/train.parquet` | Original training domain and attack category membership, plus leakage checks |
-| `data/output/val.parquet` | Validation membership and overlap checks |
-| `data/output/test.parquet` | Final performance, errors, and subgroup analysis on the full held-out set |
-| Training-only augmentation inventory | Identifying the domains and attack categories used by each augmented model |
+| `data/processed/train.parquet` | Audit the original training inputs and determine training exposure |
+| `data/processed/val.parquet` | Validate model compatibility and measure validation exposure |
+| `data/processed/test.parquet` | Final held-out evaluation after Person 2 confirms the freeze |
+| `data/processed/train_augmented.parquet` and the split manifest | Verify augmentation provenance and identify the exact dataset revision |
 
-Use the fields `entry_id`, `pair_id`, `markdown`, `html`, `label`, `domain`, and `attack_type` in every split. Confirm the split version, the meaning of `pair_id`, and the hostname and category vocabulary. Group related examples under the same pair ID and assign the entire group to one split. Supply both original text representations on every row, numeric 0/1 labels, and an attack category for each malicious example. Record null pair IDs for unpaired rows.
+Stage the team's authorized copy of `splits/v1/` from the private dataset repository after Person 1 publishes it. The source BrowseSafe++ pages have their own access requirements. The pilot's public BrowseSafe-Bench experiment uses a different source.
 
-Coordinate with Person 2 on the inventory for training-only augmentation. Each model needs the metadata for its actual augmented training examples. Include `domain` and `attack_type` in a CSV or Parquet file and include `label` when benign categories are blank. Include `entry_id`, `pair_id`, or exact text where available so the evaluator can check for overlap with validation and test. See the [input data contract](README.md#person-1-data-contract).
+Supply `entry_id`, `pair_id`, both text views, numeric `label`, `domain`, and `attack_type`. BrowseSafe++ domain values describe categories such as `social_media`. Keep related pairs and shared `title` or `benign_task` groups together. The evaluator can audit those fields when included. Keep Qwen features, screenshots, and label-bearing metadata outside the classical model input.
 
-## Person 2 supplies fitted artifacts
+For augmentation, include `augmentation` and `source_entry_id` in the complete training file. Person 2 confirms the actual rows used if training caps or samples the available data. Supply a matching model-specific inventory for those runs. Compare the split manifest hashes with `run_metadata.json` before final publication.
 
-| Deliverable | Needed for |
+## Person 2 supplies model and validation artifacts
+
+| Deliverable | Current use |
 | --- | --- |
-| `training/output/models/` | Trusted local Joblib artifacts with fitted preprocessing and classifiers |
-| `training/output/model_manifest.json` | Configuration of each model to evaluate, including its text column, score method, and optional frozen cutoff |
-| `training/output/experiment_results.csv` | Validation F1 for tuning, format, TF-IDF, augmentation, and matched ablation charts |
-| Training dependency versions and custom estimator modules | Loading the serialized artifacts with their original Python environment |
-| Validation-selected deployment configuration | The model and operating threshold Person 4 should deploy |
+| `training/results/pilot/{config.json,metrics.csv,predictions.csv}` | Available. The evaluator verifies and reports the public HTML pilot's saved scores. |
+| `training/results/v0/{model_card.json,predictions.csv}` | Available. `--recorded-validation` reports the public HTML v0 validation results. |
+| `training/artifacts/models/v0/{model.joblib,model_card.json}` | Saved locally by Person 2. A trusted copy is needed to score with the fitted v0 binary. |
+| Team-data `training/artifacts/team-pilot-a/` | Requested. `--pilot-model-dir` reads its `config.json`, `metrics.csv`, and fitted `tfidf_logistic.joblib` for live validation. |
+| `training/results/experiments.csv` | Requested. The evaluator recognizes the team validation schema for tuning and matched ablations. |
+| `training.detector` and local model-card folders such as `models/v1` and `models/final` | The detector is available and verified with a synthetic fitted pipeline. The team-model weights and cards are requested. |
+| Frozen models, exact training provenance, threshold policy, and deployment decision | Required for the final held-out experiment and the app. |
 
-Use one named manifest entry per configuration. Confirm the actual training split and ensure each estimator exposes `predict()` on raw text. For continuous scores, confirm the score method and binary class labels. Freeze any threshold using training or validation evidence before the held-out evaluation and record it under the `threshold` key. A keyword model that emits hard labels uses `score_method: "none"`.
+When Person 1 provides the paired splits, Person 2 can export a Run A bundle from the training environment.
 
-Record exact settings and the validation protocol for each trial. This lets evaluation match the two sides of a comparison. Confirm which augmentation inventory belongs to each model and record the count of actual extra training examples as `augmentation_expected_rows`. A missing or mismatching count leaves absence from augmented training unverified. The tracked templates are [model_manifest.example.json](input/model_manifest.example.json) and [experiment_results.example.csv](input/experiment_results.example.csv).
+```bash
+python -m training.run_pilot --runs A --view markdown \
+    --train data/processed/train.parquet --validation data/processed/val.parquet \
+    --output training/artifacts/team-pilot-a
+```
 
-## Person 4 receives the completed run
+Run A's Joblib artifact references `training.pilot_data.clip_documents`. Supply the source revision and matching dependency versions. The evaluator uses the whole saved pipeline, including clipping, and uses the configured score cutoff. The public B and C records can be analyzed without the checkpoint. Live Qwen inference needs the matching tokenizer, backbone revision, and head or detector that supplies the embeddings.
 
-1. Stage the inputs and run the [real evaluation command](README.md#real-evaluation) from the repository root on the Linux instance. Keep the model paths valid relative to the manifest.
-2. Wait for exit code 0. For a held-out result intended for publication, verify `run_metadata.json` has `data_source` equal to `real` and `has_leakage` equal to `false`. Check `metrics/data_validation.json` for unverified augmentation overlap and preserve the scope of those checks when presenting results.
-3. Upload the generated artifact directories together under one run-specific S3 prefix. Use the `run_id` from the marker and upload `run_metadata.json` after the other files so consumers can detect a complete upload.
-4. Use `metrics/model_comparison.csv` for the results table and `charts/chart_status.json` to find available plot images or show a reason for a missing plot. Match each model's confusion matrix using its `artifact_id`. `metrics/metrics.json` has the counts, matrix, score availability, and model configuration.
-5. Use `robustness/` for subgroup tables and `errors/` for error drill-down. Read identifier columns as strings with automatic NA-token conversion disabled for those columns. Display metadata as plain text. JSON nulls and empty numeric CSV cells can display as “unavailable.”
-6. Package `reports/` with the run for review. Open `tensorboard/` in TensorBoard for event data. Use Person 2's validation-selected configuration for deployment.
+For production, confirm the score scale and threshold in each model card. A card's threshold applies to `detector.score()`. For a direct scikit-learn manifest, specify which native score the threshold applies to. Confirm the exact training variant, the actual count of extra training rows, and the validation protocol shared by each ablation. [Model template](input/model_manifest.example.json) · [Experiments header](input/experiment_results.example.csv)
 
-The [output schema](OUTPUT_SCHEMA.md) lists the files and field conventions. The default demo lives under `evaluation/output/demo/` and can drive a clearly labeled staging preview.
+## Person 4 consumes the completed run
+
+1. Stage the data and trusted models locally on the Linux runner. Run [validation first](README.md#live-validation-and-final-test). Person 2 confirms the final model and thresholds before Person 3 runs `--split test --confirm-frozen`.
+2. Wait for exit code 0 and check the completion marker. A final result has `data_source=real`, `evaluation_split=test`, `is_final_test=true`, and `has_leakage=false`. Label validation, synthetic, and recorded pilot results with their respective scopes. Read `metrics/data_validation.json` for the limits of the overlap checks.
+3. Use `metrics/model_comparison.csv` or `metrics/metrics.json` for the results table and `charts/chart_status.json` for available plots and skip reasons. The confusion-matrix filename uses `artifact_id`. Display the measured recall and false-positive rate together. Display null metrics as unavailable.
+4. For review, `metrics/predictions.csv`, `errors/`, and `robustness/` provide IDs, scores, and subgroup results. Load identifier columns as strings with automatic NA-token conversion disabled. Keep private per-page artifacts with the authorized team and publish approved aggregate metrics and figures.
+5. Keep the approved files under one run identifier in the team's artifact storage. Upload `run_metadata.json` after the other files. Open `tensorboard/` with TensorBoard or publish the event files through the team's approved hosting workflow. The app uses Person 2's frozen deployment model.
+
+The [output schema](OUTPUT_SCHEMA.md) describes the files. A pilot or synthetic run can populate a clearly labeled preview while final metrics are pending.

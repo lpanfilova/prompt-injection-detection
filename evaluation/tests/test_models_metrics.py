@@ -1,4 +1,6 @@
 import json
+import sys
+from types import ModuleType
 
 import joblib
 import numpy as np
@@ -8,7 +10,9 @@ import sklearn.base
 from sklearn.dummy import DummyClassifier
 
 from evaluation.src.metrics import binary_metrics, report_by_label
-from evaluation.src.model_loader import extract_scores, load_model, parse_spec, predict_in_batches, read_manifest
+from evaluation.src.model_loader import (
+    extract_scores, load_model, parse_spec, predict_in_batches, read_detector_spec, read_manifest,
+)
 
 
 class ScoredModel:
@@ -178,3 +182,28 @@ def test_single_class_empty_and_predict_only_metrics():
     baseline = binary_metrics([0, 1], [0, 1])
     assert baseline["accuracy"] == 1 and baseline["roc_auc"] is None
     assert "no configured continuous" in baseline["score_availability"]["reasons"][0]
+
+
+def test_documented_detector_loader_uses_card_view_and_score_units(tmp_path, monkeypatch):
+    class Detector:
+        threshold = 0.75
+
+        def score(self, texts):
+            return np.array([0.8 if text.startswith("<") else 0.2 for text in texts])
+
+        def predict(self, texts):
+            return self.score(texts) >= self.threshold
+
+    module = ModuleType("training.detector")
+    expected = Detector()
+    module.load_detector = lambda path: expected
+    monkeypatch.setitem(sys.modules, "training.detector", module)
+    card = {"name": "Fixture detector", "version": "v1", "view": "html", "family": "fixture",
+            "threshold": expected.threshold, "params": {}}
+    (tmp_path / "model_card.json").write_text(json.dumps(card), encoding="utf-8")
+    spec = read_detector_spec(tmp_path)
+    frame = pd.DataFrame({"markdown": ["different", "<different>"], "html": ["<fixture>", "plain"]})
+    prediction = predict_in_batches(load_model(spec), spec, frame, 1)
+    assert spec.augmentation == "unknown"
+    np.testing.assert_allclose(prediction.scores, [0.8, 0.2])
+    np.testing.assert_array_equal(prediction.labels, [1, 0])

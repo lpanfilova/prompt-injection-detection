@@ -23,6 +23,8 @@ def group_members(frame, column):
 
 
 def inventory_coverage(spec, inventory, group_values_complete):
+    if spec.augmentation == "unknown":
+        return "unverified_training", "The model card does not identify the training variant."
     if spec.augmentation == "original":
         return "original_training", None
     if inventory is None:
@@ -55,7 +57,7 @@ def analyze_exposure(test, prediction, spec, train, val, column, inventory):
         extra_groups = inventory.attack_types if inventory else set()
         inventory_complete = inventory is not None and inventory.attack_types_complete
 
-    training_groups = base_groups | extra_groups
+    training_groups = base_groups | extra_groups if spec.augmentation != "unknown" else set()
     coverage, coverage_reason = inventory_coverage(spec, inventory, inventory_complete)
     complete = coverage_reason is None
     actual = test["label"].to_numpy()
@@ -91,7 +93,7 @@ def analyze_exposure(test, prediction, spec, train, val, column, inventory):
     if cohorts["unseen"]["n_samples"]:
         reason = None
     elif cohorts["unknown"]["n_samples"]:
-        reason = f"Augmentation coverage is incomplete or unverified. {coverage_reason}"
+        reason = f"Training coverage is incomplete or unverified. {coverage_reason}"
     elif not len(positions):
         reason = "The test set has no examples in this analysis."
     else:

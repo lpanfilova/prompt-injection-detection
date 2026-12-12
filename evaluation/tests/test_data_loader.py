@@ -4,7 +4,8 @@ import pytest
 from evaluation.src.data_loader import audit_splits, load_splits, read_augmentation, validate_split
 
 
-def test_clean_splits_preserve_text_labels_and_order(tmp_path, split_frame):
+@pytest.mark.parametrize("infer_string", [False, True])
+def test_clean_splits_preserve_text_labels_and_order(tmp_path, split_frame, infer_string):
     paths = {}
     original = None
     for name in ("train", "val", "test"):
@@ -16,7 +17,8 @@ def test_clean_splits_preserve_text_labels_and_order(tmp_path, split_frame):
             original = frame.copy()
         paths[name] = tmp_path / f"{name}.parquet"
         frame.to_parquet(paths[name], index=False)
-    splits, audit = load_splits(paths)
+    with pd.option_context("future.infer_string", infer_string):
+        splits, audit = load_splits(paths)
     assert not audit.has_leakage
     assert audit.splits["test"] == {"n_samples": 4, "class_counts": {"0": 2, "1": 2}, "unpaired_rows": 1}
     assert splits["test"]["markdown"].tolist() == original["markdown"].tolist()
@@ -111,3 +113,55 @@ def test_optional_augmentation_evidence_audits_test_and_validation(tmp_path, spl
     assert not audit.has_leakage
     assert audit.augmentation_checks[0]["status"] == "unavailable"
     assert "could not be checked" in audit.warnings[0]
+
+
+def test_team_domain_categories_projection_and_group_overlap(tmp_path, split_frame, monkeypatch):
+    import evaluation.src.data_loader as loader
+
+    reads = []
+    read_parquet = pd.read_parquet
+
+    def read_selected(path, **kwargs):
+        reads.append(kwargs["columns"])
+        return read_parquet(path, **kwargs)
+
+    monkeypatch.setattr(loader.pd, "read_parquet", read_selected)
+    paths = {}
+    for name in ("train", "val"):
+        frame = split_frame(name)
+        frame["domain"] = " Social_Media "
+        frame["title"] = ["Shared template", f"{name} 2", f"{name} 3", f"{name} 4"]
+        frame["screenshot"] = b"unused fixture"
+        paths[name] = tmp_path / f"{name}.parquet"
+        frame.to_parquet(paths[name], index=False)
+    splits, audit = load_splits(paths)
+    assert reads and all("screenshot" not in columns for columns in reads)
+    assert set(splits["val"]["domain"]) == {"social_media"}
+    assert audit.leakage_checks[0]["unique_overlaps"]["title"] == 1
+
+
+def test_team_augmented_training_file_counts_only_extra_rows_and_checks_sources(tmp_path, split_frame):
+    splits = {name: validate_split(split_frame(name), name) for name in ("train", "val")}
+    original = split_frame("train")
+    original["augmentation"] = "none"
+    original["source_entry_id"] = pd.Series([None] * len(original), dtype="string")
+    additional = split_frame("augmented")
+    additional["augmentation"] = "wrapping"
+    additional["source_entry_id"] = splits["val"]["entry_id"].astype("string")
+    path = tmp_path / "train_augmented.parquet"
+    pd.concat([original, additional]).to_parquet(path, index=False)
+    inventory = read_augmentation(path)
+    assert inventory.total_rows == 8 and inventory.rows == 4
+    audit = audit_splits(splits, [("Augmented model", str(path), inventory)])
+    check, = audit.augmentation_checks[0]["checks"]
+    assert check["unique_overlaps"]["source_entry_id"] == 4 and audit.has_leakage
+
+
+def test_pilot_audits_exact_overlap_after_its_saved_character_limit(split_frame):
+    splits = {name: split_frame(name) for name in ("train", "val")}
+    for split, middle in (("train", "one"), ("val", "two")):
+        splits[split].loc[0, "markdown"] = f"pre{middle}post"
+    frames = {name: validate_split(frame, name) for name, frame in splits.items()}
+    assert not audit_splits(frames).has_leakage
+    audit = audit_splits(frames, clip_limits=[("markdown", 8)])
+    assert audit.has_leakage and audit.leakage_checks[0]["unique_overlaps"]["markdown_clipped_8"] == 1
