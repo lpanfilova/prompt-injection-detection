@@ -1,1 +1,4 @@
 /artifacts/
+/runs/
+# Per-run predictions, top n-grams and run info: may be derived from gated data; pushed to the model repo instead.
+/results/classical/

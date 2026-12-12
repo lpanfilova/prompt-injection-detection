@@ -1,0 +1,43 @@
+# Classical comparison grid (PLAN section 7.1, task P2-04).
+# Run: python -m training.train --config training/configs/classical.yaml [--data dev|fixture|<folder>|splits/v1]
+family: classical
+seed: 42
+n_jobs: 4                 # worker processes for hashing and SVM calibration (4-core runner)
+data: auto                # data/processed if present, else splits/v1 on HF_DATA_REPO
+max_pairs: 0              # 0 = every training pair; lower it if the full HTML runs are too slow
+max_val_pairs: 0          # validation is never cut for real runs
+latency_sample: 200       # validation pages scored one at a time for p50/p95 latency
+top_ngrams: 50            # n-grams per direction saved for each Logistic Regression model
+
+paths:
+  experiments: training/results/experiments.csv
+  results: training/results/classical          # predictions.csv, top_ngrams.csv, run_info.json per run
+  models: training/artifacts/models/classical  # model folders (git-ignored; pushed to the model repo)
+  runs: training/runs                          # TensorBoard logs (git-ignored; pushed to the model repo)
+
+grid:
+  models: [logreg, nb, svm]
+  features: [word, char]
+  views: [markdown, html]
+  augmentation: [none, augmented]   # augmented runs are skipped until train_augmented exists
+
+baselines:
+  keyword: [markdown, html]
+
+features:
+  word:                     # word TF-IDF, 1-2 grams, with a vocabulary (names its n-grams)
+    vectorizer: tfidf
+    analyzer: word
+    ngram_range: [1, 2]
+    min_df: 2
+    max_features: 200000
+  char:                     # character TF-IDF (char_wb, 3-5 grams) via the hashing trick:
+    vectorizer: hashing     # no vocabulary in memory, hashed in parallel; set "tfidf" to compare
+    analyzer: char_wb
+    ngram_range: [3, 5]
+    n_features: 1048576     # 2^20 buckets
+
+models:
+  logreg: {C: 1.0, max_iter: 2000}            # class_weight="balanced" is always on
+  nb: {alpha: 0.1}
+  svm: {C: 0.1, calibration_folds: 3, max_iter: 5000}   # LinearSVC + Platt scaling, folds grouped by pair
