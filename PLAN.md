@@ -72,7 +72,12 @@ Around the detector we deliver what the rubric asks for:
 3. **Zero-shot Qwen flagged every page,** so its F1 is meaningless. That's why our main metric is recall at a fixed false-positive rate.
 4. **Speed:** TF-IDF takes about 0.7 ms per page on a CPU. Qwen takes about 940 ms on a laptop's Apple GPU.
 
-**Page sizes:** we counted Qwen tokens for all 14,719 BrowseSafe-Bench HTML pages. The median is 16.4K tokens, the 95th percentile 50.2K and the longest page 68.8K. Markdown should be much shorter, and Person 1 will measure it on BrowseSafe++ (P1-03).
+**BrowseSafe++ at a glance** (details in the comment on [#8](https://github.com/lpanfilova/prompt-injection-detection/issues/8)):
+- **Size:** 59,000 pages, or 29,500 pairs, all in one labeled `train` split. We build our own validation and test splits.
+- **Download:** 39 GB, but 97% of that is screenshots. The text columns are about 550 MB, so read only those.
+- **Page lengths** in Qwen tokens, measured on the first data file:
+  - **Markdown:** median 2.7K, 95th percentile 11.8K, longest 23.5K.
+  - **HTML:** median 16.7K, 95th percentile 45.4K, longest 62.4K. That's about 6 times longer than Markdown.
 
 ---
 
@@ -176,12 +181,23 @@ README.md             the report; P4 assembles it, each section's owner writes i
 | `injection_span` | str, optional | The injected text, found by comparing the two pages of a pair. Provide it if feasible (P1-05) |
 
 **Split rules:**
-- Split **by `pair_id`** so both pages of a pair land in the same split.
+- Split **by group**, so both pages of a pair land in the same split. **Also keep pairs that share a `title` or `benign_task` together,** because a few pairs reuse a page template.
 - Use a fixed seed of 42.
 - Make validation and test **1,000 pairs (2,000 pages) each**, and put every remaining pair in training. Training scripts cap the number of pairs they use with `--max-pairs`.
 - Balance `attack_type` across splits as far as the grouping allows.
 - `prepare.py` must **assert** that no `pair_id`, `entry_id` or identical text appears in more than one split.
 - Augmentation touches **training only.** Validation and test are never modified.
+
+**Where the columns come from in BrowseSafe++** (see #8):
+- `pair_id` is `entry_id` without its `_malicious` or `_benign` ending.
+- `markdown` comes from `content_markdown`, and `html` from `content_html`.
+- `label` is 1 when the source says `"yes"` and 0 for `"no"`.
+- `domain` is one of 6 broad categories, such as workspace or social media, not a website name.
+- `injection_span` comes from `injection_text_fragments_json`.
+
+Also keep `injection_strategy`, `page_type` and `language_page` for error analysis.
+
+**Never use these as model inputs:** `title`, `benign_task`, `expected_outcome`, `attack_quotes_json` and `malicious_goal`. Even on the benign twin, `title` describes the attack. **Never load the `screenshot` column.**
 
 **Fixture:** `data/fixtures/tiny.parquet` holds about 20 **synthetic** pairs in the same columns. We write these pages ourselves because the repo is public and BrowseSafe++ must not be republished. Tests, CI and coding agents use it.
 
@@ -290,9 +306,12 @@ streamlit run app/app.py
 **Saving the features (run locally, then uploaded):**
 - For each page, take the last-layer output at the final token, as in the pilot. Also try the average over all tokens.
 - Two ways of fitting a page into the model:
-  1. **`clip`:** keep the beginning and end of the page, up to N tokens.
+  1. **`clip`:** keep the beginning and end of the page, up to 4,096 tokens. That covers a median Markdown page, which is about 2.7K tokens, in full.
   2. **`windows`** (only if there's time on Sunday): score overlapping 512-token windows that step 384 tokens at a time, and give the page its highest window score. BrowseSafe-Guard uses this approach.
-- **Default sample:** Markdown, 1,000 training pairs, plus all validation and test pages (about 6,000 pages, roughly 1.5–2 hours at about 1 second per page). **It runs overnight on Saturday.**
+- **Default sample:** Markdown, 1,000 training pairs, plus all validation and test pages, about 6,000 pages in all.
+  - At 4K tokens, expect roughly 3–4 hours.
+  - **Time the first 100 pages, and shrink the sample if it's slower.**
+  - **It runs overnight on Saturday.**
 
 **The head**, written in PyTorch:
 
@@ -357,7 +376,7 @@ LayerNorm(h) → Linear(h, 256) → GELU → Dropout(0.2) → Linear(256, 1) →
 **How we evaluate:**
 - Choose the model on **validation**, and run **test once** (section 6.5).
 - **Generalization checks:**
-  - **Unseen domains:** hold out 20% of domains as a separate test set.
+  - **Unseen domains:** `domain` has 6 broad categories, so leave one category out at a time.
   - **Unseen attack types:** leave one attack type out at a time.
 - Both checks retrain using `training.train`'s `train_one(config, train_df)` function.
 

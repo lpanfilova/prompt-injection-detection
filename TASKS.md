@@ -140,14 +140,17 @@ Unblock everyone before the full data is ready:
 Build `python -m data.prepare`:
 
 - **Loading and cleaning**
-  - Load the Markdown and HTML. Leave out the screenshots.
+  - Load the Markdown and HTML, **reading only the columns you need. Never load `screenshot`** (it's 97% of the 39 GB). Example code and the column mapping are in the comment on #8.
   - Normalize text encoding.
   - **Keep HTML comments, hidden elements and attributes.** Attacks hide there.
   - Drop empty pages and exact duplicates.
   - Check that every pair has exactly one benign page and one injected page.
   - Set `attack_type="none"` on benign pages.
 - **Splits**
-  - Validation and test get 1,000 pairs each, training gets the rest. Use seed 42, split by `pair_id`, and keep `attack_type` balanced where possible.
+  - Validation and test get 1,000 pairs each, training gets the rest. Use seed 42.
+  - **Split by group:** keep both pages of a pair together, and also keep together any pairs that share a `title` or `benign_task` (some reuse a page template).
+  - Keep `attack_type` balanced where possible.
+  - Never use `title`, `benign_task` or `expected_outcome` as model inputs (see #8).
   - **Assert** that no `pair_id`, `entry_id` or identical text appears in more than one split.
 - **Lengths**
   - Measure characters and Qwen tokens for Markdown and HTML, using the `Qwen/Qwen3.5-0.8B-Base` tokenizer.
@@ -190,7 +193,7 @@ Also write `data/eda/FINDINGS.md` with 5–10 bullet points. These feed the repo
 
 Build `python -m data.augment`:
 
-- **Find the injected text:** compare the two pages of each pair, and store the text that appears only in the injected page as `injection_span` where you can. This also lets P2 label Qwen windows.
+- **Injected text:** BrowseSafe++ already provides it in `injection_text_fragments_json` (see #8), so there's no need to compare pages. Store it as `injection_span`, and use it for the techniques below. P2 can also use it to label Qwen windows.
 - **Techniques.** Tag each new row in the `augmentation` column and record its `source_entry_id`. **Do 1 and 3 first. 2 and 4 are optional if time allows:**
   1. `relocate`: move the injected text elsewhere in the page (start, middle, end, or inside an HTML comment).
   2. `transplant`: insert the injected text into a different benign training page to make a new injected page, and keep the original benign page. Derive the new `pair_id` from the source pair so it stays in training.
@@ -317,7 +320,10 @@ Write the prose yourself (Turnitin).
 - Support two feature types: the final token's output, and the average over all tokens.
 - Process pages in batches on the Apple GPU or CUDA. Make the run **resumable** by skipping `entry_id`s that are already done.
 - Write Parquet files keyed by `entry_id` to `embeddings/<mode>/<feature>/<split>.parquet` and upload them.
-- **Default sample:** Markdown, 1,000 training pairs, and all validation and test pages (about 6,000 pages, roughly 1.5–2 hours). Start it before you go to sleep on Saturday.
+- **Default sample:** Markdown, 1,000 training pairs, and all validation and test pages, about 6,000 pages in all.
+  - Use a 4,096-token `clip`. A median Markdown page is about 2.7K Qwen tokens (#8).
+  - Expect roughly 3–4 hours. Time the first 100 pages, and shrink the sample if it's slower.
+  - Start it before you go to sleep on Saturday.
 - Log pages per hour. If it's under 1,000, cut back as described in `PLAN.md` section 15.
 
 **Done when:**
@@ -537,7 +543,7 @@ Also check the HParams view in TensorBoard, and take screenshots for the report.
   - The 10 highest-scored benign pages and the 10 lowest-scored injected pages.
   - Show short excerpts with a one-line guess at why each was missed or flagged.
 - **Generalization**, using P2's `train_one`:
-  - **Unseen domains:** hold out 20% of domains.
+  - **Unseen domains:** `domain` has 6 broad categories, so leave one category out at a time.
   - **Unseen attack types:** leave one attack type out at a time.
 - Write bullet-point findings for the report.
 
