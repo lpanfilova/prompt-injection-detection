@@ -1,0 +1,22 @@
+# Isolated dependencies and Python tools
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+*.py[cod]
+
+# Local inputs and reports
+/input/*
+!/input/.gitkeep
+!/input/model_manifest.example.json
+!/input/experiment_results.example.csv
+/output/*
+!/output/.gitkeep
+
+# Data, models, and runtime files from ad hoc runs
+*.parquet
+*.joblib
+*.pkl
+*.pickle
+*.log
+events.out.tfevents.*

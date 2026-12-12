@@ -1,0 +1,52 @@
+"""Write evaluation scalars, text, and images without TensorFlow or PyTorch."""
+
+import json
+
+import numpy as np
+from PIL import Image
+from tensorboardX import SummaryWriter
+
+
+def log_png(writer, tag, file):
+    with Image.open(file) as image:
+        image = image.convert("RGB")
+        image.thumbnail((1400, 1000), Image.Resampling.LANCZOS)
+        writer.add_image(tag, np.array(image), global_step=0, dataformats="HWC")
+
+
+def log_text(writer, tag, value):
+    writer.add_text(tag, "```json\n" + json.dumps(value, ensure_ascii=False, indent=2) + "\n```", global_step=0)
+
+
+def log_scalars(writer, prefix, values):
+    for name, value in values.items():
+        if type(value) in (int, float):
+            writer.add_scalar(f"{prefix}/{name}", value, global_step=0)
+
+
+def log_run(root, run, results, generalization, charts):
+    logs = root / "tensorboard" / run["run_id"]
+    context = {key: run[key] for key in ("run_id", "data_source", "seed", "batch_size", "has_leakage")}
+    with SummaryWriter(str(logs / "comparison")) as writer:
+        log_text(writer, "run/context", context)
+        for name, artifact in charts.items():
+            if artifact["status"] == "written" and not name.startswith("confusion_matrices/"):
+                log_png(writer, f"charts/{name.removesuffix('.png')}", root / artifact["path"])
+    for result in results:
+        name = result["model_name"]
+        model_id = result["artifact_id"]
+        with SummaryWriter(str(logs / "models" / model_id)) as writer:
+            log_text(writer, "run/context", context)
+            log_text(writer, "model/configuration", run["models_by_name"][name])
+            log_text(writer, "metrics/continuous_score_availability", result["score_availability"])
+            log_scalars(writer, "test", {
+                key: value for key, value in result.items() if key != "threshold"
+            })
+            log_png(writer, "charts/confusion_matrix", root / "charts" / "confusion_matrices" / f"{model_id}.png")
+            log_text(writer, "robustness/summary", generalization[name])
+            for kind, analysis in generalization[name].items():
+                for exposure, metrics in analysis["cohorts"].items():
+                    log_scalars(writer, f"robustness/{kind}/{exposure}", metrics)
+                log_scalars(writer, f"robustness/{kind}/unseen_in_train_and_val",
+                            analysis["unseen_in_training_and_validation"])
+                log_scalars(writer, f"robustness/{kind}/unseen_minus_seen", analysis["unseen_minus_seen"])
