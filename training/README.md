@@ -82,3 +82,60 @@ It writes the model folder to `training/artifacts/models/v0/`, which git ignores
 ```
 
 The tests use synthetic pages (or `data/fixtures/tiny.parquet` once it exists), a mocked Hub download and a fake Qwen encoder, so they need no network. The `v0` test runs only when the local folder exists.
+
+# Classical comparison grid (P2-04)
+
+`python -m training.train` runs the PLAN section 7.1 grid: Logistic Regression (`class_weight="balanced"`), Multinomial Naive Bayes and a calibrated linear SVM (`LinearSVC` + Platt scaling, folds grouped by pair) × word TF-IDF (1–2 grams) / character TF-IDF (`char_wb`, 3–5 grams) × Markdown / HTML × original / augmented training set. That makes 24 configurations, plus the pilot's keyword baseline on each view. The text is never cut.
+
+```sh
+python -m training.train --config training/configs/classical.yaml                 # Person 1's splits (auto)
+python -m training.train --config training/configs/classical.yaml --data dev      # TEMPORARY: BrowseSafe++ file 0
+python -m training.train --config training/configs/classical.yaml --data fixture  # CI: seconds, synthetic
+python -m training.train --help
+```
+
+**Data (`--data`):**
+- `auto` (the default) reads `data/processed/` when it has `train.parquet`, and otherwise `splits/v1` from the `HF_DATA_REPO` dataset repo.
+- You can also pass a local folder, or `splits/sample` or `splits/v1` (downloaded from `HF_DATA_REPO`).
+- `fixture` reads `data/fixtures/tiny.parquet`. Until that file exists, it generates synthetic pages, including a toy augmented set.
+- `dev` is temporary. It reads only the text and label columns of BrowseSafe++ file 0, through `training/dev_data.py`, and splits them 70/30 by group with seed 42. Pairs sharing a `title` or `benign_task` stay together, and those two columns are dropped right after grouping. The cache sits in `training/artifacts/dev_cache/`, which git ignores. Delete `dev_data.py` once the real splits are in use.
+- The test split is never read.
+
+**What each configuration produces** (the `run_id` is `<data tag>-<model>-<features>-<view>-<augmentation>`, such as `v1-svm-char-html-none`; `--max-pairs N` adds `-mpN` to the tag):
+
+| Output | Where | Committed? |
+|---|---|---|
+| A row with the PLAN 6.4 columns | `training/results/experiments.csv` | yes |
+| `predictions.csv` (PLAN 6.4 columns, ids and scores only), `top_ngrams.csv` (Logistic Regression), `run_info.json` (time breakdown, peak memory) | `training/results/classical/<run_id>/` | no (git-ignored; pushed with `--push`) |
+| Model folder: `model.joblib` and `model_card.json`, loadable with `load_detector` | `training/artifacts/models/classical/<run_id>/` | no |
+| TensorBoard HParams, validation metrics and a PR curve | `training/runs/<run_id>/` | no |
+
+To view them, run `tensorboard --logdir training/runs`.
+
+**How it works:**
+- **Threshold:** each threshold is fixed on validation as the lowest score with a false-positive rate of at most 1% (`training.metrics.threshold_at_fpr`).
+- **Latency:** p50 and p95 come from scoring `latency_sample` (200) validation pages one at a time. Only those pages have `latency_ms` in `predictions.csv`.
+- **Resumable:** a `run_id` that already has a row in `experiments.csv` is skipped, and the row is written last. Rerunning the same command therefore continues where it stopped, and picks up the augmented configurations once `train_augmented.parquet` exists. Until then they are skipped with a `SKIP` log line. `--force` reruns and replaces rows, and `--only <text>` filters run ids. `--list` prints the run ids.
+- **Speed and memory:**
+  - The three models of one feature setting share a single fitted vectorizer.
+  - Character n-grams use the hashing trick (`ParallelHashingVectorizer`: 2^20 buckets, hashed in `n_jobs` processes, then `TfidfTransformer`), so no vocabulary of millions of n-grams is held in memory.
+  - Word features keep a 200k-term vocabulary, so their n-grams can be named.
+  - If a full run is too slow, use `--max-pairs`, lower `n_features` or `max_features`, or set `vectorizer: hashing` for word features as well.
+- **Reuse:** `training.classical.train_one(config, train_df, val_df=None)` fits one configuration and returns the raw-text pipeline, validation scores, threshold, metrics and fit time. Person 3 can reuse it for the generalization checks:
+
+  ```python
+  from training.classical import train_one
+  result = train_one({"model": "logreg", "features": "word", "view": "markdown"}, train_df, val_df)
+  result.pipeline.predict_proba(texts)[:, 1], result.threshold, result.val_metrics
+  ```
+- **`--push`:** uploads the new model folders (to `classical/<run_id>/`), the TensorBoard logs (to `runs/<run_id>/`) and `experiments.csv` to `HF_MODEL_REPO`. The repo must already exist.
+
+`training/results/experiments.csv` currently holds the **development run on BrowseSafe++ file 0**, not the final splits. Its run ids start with `dev0-`; see `training/results/EXPERIMENTS_NOTES.md`.
+
+| Module | Purpose |
+|---|---|
+| `train.py` | The grid runner and CLI |
+| `classical.py` | Vectorizers, models, keyword baseline, `train_one`, `top_ngrams` |
+| `data_sources.py` | `--data` sources, `--max-pairs`, grouping keys, synthetic data |
+| `dev_data.py` | TEMPORARY BrowseSafe++ file 0 loader and grouped split |
+| `configs/classical.yaml` | The grid and the per-model and per-feature settings |
