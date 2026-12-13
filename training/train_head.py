@@ -191,9 +191,10 @@ def is_feature_run(folder: Path) -> bool:
 def download_features(tag: str, feature_run: str, dest: Path, repo: str | None = None) -> Path:
     """Download ``features/qwen/<tag>/<feature_run>/`` from the private dataset repo ``HF_DATA_REPO``.
 
-    Only the consolidated files (``qwen.json``, ``index.parquet``, ``last/``,
-    ``mean/``) exist there; they land in ``dest/<tag>/<feature_run>/``
-    (git-ignored). ``HF_TOKEN`` is read from the environment.
+    Fetch the encoder config and consolidated train and validation features
+    into ``dest/<tag>/<feature_run>/`` (git-ignored). The shared page index
+    contains held-out metadata and is unnecessary for training. ``HF_TOKEN``
+    is read from the environment.
 
     Returns:
         The local run folder.
@@ -208,12 +209,18 @@ def download_features(tag: str, feature_run: str, dest: Path, repo: str | None =
         raise SystemExit("--download needs HF_DATA_REPO (set it in .env)")
     prefix = f"{HUB_FEATURES_PREFIX}/{tag}/{feature_run}"
     staging = dest / "_hub"
-    snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=[f"{prefix}/*"],
+    files = [f"{kind}/{split}.parquet" for kind in KINDS for split in (TRAIN_SPLIT, VAL_SPLIT)]
+    files.append(QWEN_FILE)
+    snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=[f"{prefix}/{name}" for name in files],
                       local_dir=str(staging), token=os.environ.get("HF_TOKEN") or None)
     target = dest / tag / feature_run
     if not is_feature_run(target):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(staging / prefix, target, dirs_exist_ok=True)
+        for name in files:
+            source = staging / prefix / name
+            if source.is_file():
+                output = target / name
+                output.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, output)
     log(f"downloaded hf://datasets/{repo}/{prefix} -> {target}")
     return target
 
@@ -262,12 +269,18 @@ def data_tag(features_dir: Path, settings: dict[str, Any]) -> str:
 
 
 def train_manifest_sha(features_dir: Path, settings: dict[str, Any]) -> str:
-    """Hash identifying the training data: the split manifest's SHA-256, else the train file's, else the index's."""
+    """Use the recorded data hash, local index hash, or downloaded training feature hash."""
     shas = (settings.get("data") or {}).get("file_sha256") or {}
     if shas.get("manifest") or shas.get("train"):
         return str(shas.get("manifest") or shas.get("train"))
     index = features_dir / INDEX_FILE
-    return file_sha256(index) if index.is_file() else "unknown"
+    if index.is_file():
+        return file_sha256(index)
+    for kind in KINDS:
+        train_file = features_dir / kind / f"{TRAIN_SPLIT}.parquet"
+        if train_file.is_file():
+            return file_sha256(train_file)
+    return "unknown"
 
 
 @dataclass

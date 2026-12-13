@@ -8,16 +8,19 @@ is no augmented training set.
 
 from __future__ import annotations
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 
+import huggingface_hub
 import pandas as pd
 import pytest
 import yaml
 
-from training import train
+from training import train, train_head
 from training.data_sources import _grouped_split, load_splits, sample_pairs, synthetic_frame
 from training.detector import load_detector
 from training.logs import EXPERIMENT_COLUMNS, PREDICTION_COLUMNS
+from training.model_card import file_sha256
 
 
 def write_config(tmp_path: Path, **overrides) -> Path:
@@ -140,6 +143,35 @@ def test_local_folder_source_and_max_pairs(tmp_path):
     assert split.train_augmented is None and split.tag == "processed-mp5"
     assert len(split.val) == len(val_df)
     assert not (folder / "test.parquet").exists()
+
+
+def test_qwen_download_only_stages_training_and_validation_features(tmp_path, monkeypatch):
+    """The pipeline's download skips held-out files and the shared index, even with a stale cache."""
+    run = "clip4096-markdown"
+    prefix = f"features/qwen/v1/{run}"
+    allowed = {"qwen.json", "last/train.parquet", "last/val.parquet", "mean/train.parquet", "mean/val.parquet"}
+    held_out = {"index.parquet", "last/test.parquet", "mean/test.parquet"}
+    requested = set()
+    monkeypatch.setenv("HF_DATA_REPO", "team/pid-data")
+
+    def snapshot_download(*, allow_patterns, local_dir, **_):
+        """Populate the staging folder with matched files and stale files from a previous download."""
+        for relative in allowed | held_out:
+            name = f"{prefix}/{relative}"
+            if any(fnmatchcase(name, pattern) for pattern in allow_patterns):
+                requested.add(relative)
+            if relative in requested or relative in held_out:
+                path = Path(local_dir) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}" if relative == "qwen.json" else relative)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    assert train.main(["--config", str(train_head.DEFAULT_CONFIG), "--features", str(tmp_path),
+                       "--download", "--experiments", str(tmp_path / "experiments.csv"), "--list"]) == {"rows": []}
+    assert requested == allowed
+    folder = tmp_path / "v1" / run
+    assert {file.relative_to(folder).as_posix() for file in folder.rglob("*") if file.is_file()} == allowed
+    assert train_head.train_manifest_sha(folder, {}) == file_sha256(folder / "last/train.parquet")
 
 
 def test_sample_pairs_is_deterministic():
