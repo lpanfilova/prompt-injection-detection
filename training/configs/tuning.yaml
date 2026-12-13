@@ -1,0 +1,29 @@
+# Hyperparameter tuning of the best classical configurations (PLAN section 7.1, task P2-05).
+# Run: python -m training.tune --config training/configs/tuning.yaml [--data dev|fixture|<folder>|splits/v1]
+# Then: python -m training.select_best --family classical --tag <data tag> --name v1
+family: classical
+base_config: training/configs/classical.yaml   # feature/model settings shared with the comparison grid
+seed: 42
+n_jobs: 8                 # worker processes: one classifier fit (one fold of one trial) each
+data: auto                # data/processed if present, else splits/v1 on HF_DATA_REPO
+max_pairs: 0              # 0 = every training pair
+folds: 5                  # GroupKFold folds; groups = pair (+ shared title/benign_task when the split has them)
+top_k: 3                  # comparison configurations to tune, ranked by val recall@1%FPR, PR-AUC, p95 latency
+max_trials: 0             # 0 = full grid (16 trials per configuration); N = random N per configuration (seed 42)
+latency_sample: 200       # validation pages scored one at a time for p50/p95 latency after the refit
+top_ngrams: 50            # n-grams per direction for the best Logistic Regression (git-ignored JSON)
+configs: []               # optional fixed list, such as [logreg-char-html-none]; empty = top_k from experiments.csv
+
+search:                   # PLAN 7.1 grid
+  logreg: [0.1, 1, 10, 100]       # C
+  svm: [0.01, 0.1, 1, 10]         # C
+  nb: [0.01, 0.1, 0.5, 1]         # alpha
+  max_features: [50000, 200000]   # columns kept (n-grams, or hash buckets for hashed char features)
+  min_df: [2, 5]                  # smallest document frequency kept
+
+paths:
+  experiments: training/results/experiments.csv
+  results: training/results/tuning            # predictions.csv per refit, <tag>-tune/summary.json (ids/timings only)
+  models: training/artifacts/models/tuning    # refitted model folders (git-ignored)
+  runs: training/runs                         # TensorBoard: <tag>-tune/<trial_id>/ and <tag>-tuned-*/ (git-ignored)
+  top_ngrams: training/results                # top_ngrams_<run_id>.json (git-ignored: derived from gated data)

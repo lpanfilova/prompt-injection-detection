@@ -1,0 +1,756 @@
+{
+  "runs": [
+    {
+      "finished_at": "2026-12-13T00:59:36+00:00",
+      "tag": "dev0",
+      "data": "BrowseSafe++ file 0 (members-train-0000.text.parquet)",
+      "configs": [
+        "nb-word-markdown-none",
+        "logreg-char-html-none"
+      ],
+      "n_trials": 32,
+      "folds": 5,
+      "n_jobs": 8,
+      "search": {
+        "logreg": [
+          0.1,
+          1,
+          10,
+          100
+        ],
+        "svm": [
+          0.01,
+          0.1,
+          1,
+          10
+        ],
+        "nb": [
+          0.01,
+          0.1,
+          0.5,
+          1
+        ],
+        "max_features": [
+          50000,
+          200000
+        ],
+        "min_df": [
+          2,
+          5
+        ]
+      },
+      "grouping": "pair_id + title/benign_task",
+      "n_train": 1846,
+      "n_val": 788,
+      "load_seconds": 0.21,
+      "git_sha": "aefc4b2394a9a14166b32964b26d5f8af82aa800-dirty",
+      "cv": {
+        "counts": {
+          "word-markdown-none": {
+            "seconds": 4.67,
+            "shape": [
+              1846,
+              828462
+            ],
+            "nnz": 2938827,
+            "pages": 1846,
+            "groups": 909
+          },
+          "char-html-none": {
+            "seconds": 13.42,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909
+          }
+        },
+        "folds": {
+          "word-markdown-none-mf50000-md2": {
+            "seconds": 0.32,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "word-markdown-none-mf50000-md5": {
+            "seconds": 0.22,
+            "columns": [
+              50000,
+              50000,
+              49339,
+              50000,
+              50000
+            ]
+          },
+          "word-markdown-none-mf200000-md2": {
+            "seconds": 0.4,
+            "columns": [
+              200000,
+              200000,
+              200000,
+              200000,
+              200000
+            ]
+          },
+          "word-markdown-none-mf200000-md5": {
+            "seconds": 0.19,
+            "columns": [
+              50400,
+              50765,
+              49339,
+              51940,
+              50662
+            ]
+          },
+          "char-html-none-mf50000-md2": {
+            "seconds": 2.2,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "char-html-none-mf50000-md5": {
+            "seconds": 1.91,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "char-html-none-mf200000-md2": {
+            "seconds": 2.2,
+            "columns": [
+              200000,
+              200000,
+              200000,
+              200000,
+              200000
+            ]
+          },
+          "char-html-none-mf200000-md5": {
+            "seconds": 2.15,
+            "columns": [
+              200000,
+              200000,
+              200000,
+              200000,
+              200000
+            ]
+          }
+        },
+        "trials": {
+          "dev0-tune-nb-word-markdown-none-mf50k-md2-alpha0.01": {
+            "fold_seconds": [
+              0.014,
+              0.011,
+              0.017,
+              0.017,
+              0.014
+            ],
+            "feature_share_seconds": 0.371
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md2-alpha0.1": {
+            "fold_seconds": [
+              0.017,
+              0.016,
+              0.017,
+              0.013,
+              0.007
+            ],
+            "feature_share_seconds": 0.371
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md2-alpha0.5": {
+            "fold_seconds": [
+              0.008,
+              0.009,
+              0.008,
+              0.006,
+              0.007
+            ],
+            "feature_share_seconds": 0.371
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md2-alpha1": {
+            "fold_seconds": [
+              0.007,
+              0.006,
+              0.007,
+              0.008,
+              0.008
+            ],
+            "feature_share_seconds": 0.371
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md5-alpha0.01": {
+            "fold_seconds": [
+              0.007,
+              0.008,
+              0.009,
+              0.009,
+              0.011
+            ],
+            "feature_share_seconds": 0.347
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md5-alpha0.1": {
+            "fold_seconds": [
+              0.009,
+              0.009,
+              0.007,
+              0.009,
+              0.01
+            ],
+            "feature_share_seconds": 0.347
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md5-alpha0.5": {
+            "fold_seconds": [
+              0.009,
+              0.009,
+              0.01,
+              0.01,
+              0.006
+            ],
+            "feature_share_seconds": 0.347
+          },
+          "dev0-tune-nb-word-markdown-none-mf50k-md5-alpha1": {
+            "fold_seconds": [
+              0.006,
+              0.006,
+              0.007,
+              0.007,
+              0.007
+            ],
+            "feature_share_seconds": 0.347
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md2-alpha0.01": {
+            "fold_seconds": [
+              0.012,
+              0.013,
+              0.013,
+              0.014,
+              0.023
+            ],
+            "feature_share_seconds": 0.39
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md2-alpha0.1": {
+            "fold_seconds": [
+              0.017,
+              0.016,
+              0.017,
+              0.02,
+              0.018
+            ],
+            "feature_share_seconds": 0.39
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md2-alpha0.5": {
+            "fold_seconds": [
+              0.019,
+              0.014,
+              0.012,
+              0.014,
+              0.016
+            ],
+            "feature_share_seconds": 0.39
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md2-alpha1": {
+            "fold_seconds": [
+              0.016,
+              0.012,
+              0.01,
+              0.012,
+              0.011
+            ],
+            "feature_share_seconds": 0.39
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md5-alpha0.01": {
+            "fold_seconds": [
+              0.006,
+              0.006,
+              0.006,
+              0.005,
+              0.007
+            ],
+            "feature_share_seconds": 0.338
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md5-alpha0.1": {
+            "fold_seconds": [
+              0.006,
+              0.007,
+              0.006,
+              0.007,
+              0.008
+            ],
+            "feature_share_seconds": 0.338
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md5-alpha0.5": {
+            "fold_seconds": [
+              0.007,
+              0.009,
+              0.008,
+              0.006,
+              0.006
+            ],
+            "feature_share_seconds": 0.338
+          },
+          "dev0-tune-nb-word-markdown-none-mf200k-md5-alpha1": {
+            "fold_seconds": [
+              0.007,
+              0.007,
+              0.006,
+              0.006,
+              0.006
+            ],
+            "feature_share_seconds": 0.338
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md2-C0.1": {
+            "fold_seconds": [
+              0.217,
+              0.229,
+              0.228,
+              0.218,
+              0.3
+            ],
+            "feature_share_seconds": 1.39
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md2-C1": {
+            "fold_seconds": [
+              0.553,
+              0.784,
+              0.929,
+              0.858,
+              0.87
+            ],
+            "feature_share_seconds": 1.39
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md2-C10": {
+            "fold_seconds": [
+              1.239,
+              1.303,
+              1.217,
+              1.512,
+              1.26
+            ],
+            "feature_share_seconds": 1.39
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md2-C100": {
+            "fold_seconds": [
+              1.758,
+              1.836,
+              1.439,
+              1.654,
+              1.924
+            ],
+            "feature_share_seconds": 1.39
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md5-C0.1": {
+            "fold_seconds": [
+              0.21,
+              0.212,
+              0.208,
+              0.287,
+              0.301
+            ],
+            "feature_share_seconds": 1.316
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md5-C1": {
+            "fold_seconds": [
+              0.944,
+              0.711,
+              0.494,
+              0.973,
+              0.882
+            ],
+            "feature_share_seconds": 1.316
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md5-C10": {
+            "fold_seconds": [
+              1.146,
+              1.381,
+              0.996,
+              1.515,
+              1.548
+            ],
+            "feature_share_seconds": 1.316
+          },
+          "dev0-tune-logreg-char-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              1.468,
+              2.062,
+              2.014,
+              1.726,
+              1.766
+            ],
+            "feature_share_seconds": 1.316
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md2-C0.1": {
+            "fold_seconds": [
+              0.337,
+              0.34,
+              0.3,
+              0.339,
+              0.454
+            ],
+            "feature_share_seconds": 1.388
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md2-C1": {
+            "fold_seconds": [
+              1.645,
+              1.75,
+              1.792,
+              1.838,
+              1.705
+            ],
+            "feature_share_seconds": 1.388
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md2-C10": {
+            "fold_seconds": [
+              2.283,
+              2.198,
+              1.348,
+              3.567,
+              1.455
+            ],
+            "feature_share_seconds": 1.388
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md2-C100": {
+            "fold_seconds": [
+              2.748,
+              4.653,
+              4.137,
+              3.295,
+              2.184
+            ],
+            "feature_share_seconds": 1.388
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md5-C0.1": {
+            "fold_seconds": [
+              0.371,
+              0.391,
+              0.324,
+              0.45,
+              0.497
+            ],
+            "feature_share_seconds": 1.377
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md5-C1": {
+            "fold_seconds": [
+              2.468,
+              1.596,
+              1.703,
+              1.528,
+              2.401
+            ],
+            "feature_share_seconds": 1.377
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md5-C10": {
+            "fold_seconds": [
+              1.923,
+              2.428,
+              3.439,
+              2.589,
+              1.489
+            ],
+            "feature_share_seconds": 1.377
+          },
+          "dev0-tune-logreg-char-html-none-mf200k-md5-C100": {
+            "fold_seconds": [
+              3.545,
+              3.035,
+              3.987,
+              3.924,
+              2.905
+            ],
+            "feature_share_seconds": 1.377
+          }
+        },
+        "cv_wall_seconds": 56.94
+      },
+      "refit_seconds": {
+        "dev0-tuned-nb-word-markdown-none": 8.59,
+        "dev0-tuned-logreg-char-html-none": 27.17
+      },
+      "top_ngrams_file": "training/results/top_ngrams_dev0-tuned-logreg-char-html-none.json",
+      "total_seconds": 102.7,
+      "peak_rss_mb": {
+        "self": 2611.421875,
+        "children": 7.484375
+      }
+    },
+    {
+      "finished_at": "2026-12-13T01:02:35+00:00",
+      "tag": "dev0",
+      "data": "BrowseSafe++ file 0 (members-train-0000.text.parquet)",
+      "configs": [
+        "svm-char-html-none"
+      ],
+      "n_trials": 16,
+      "folds": 5,
+      "n_jobs": 8,
+      "search": {
+        "logreg": [
+          0.1,
+          1,
+          10,
+          100
+        ],
+        "svm": [
+          0.01,
+          0.1,
+          1,
+          10
+        ],
+        "nb": [
+          0.01,
+          0.1,
+          0.5,
+          1
+        ],
+        "max_features": [
+          50000,
+          200000
+        ],
+        "min_df": [
+          2,
+          5
+        ]
+      },
+      "grouping": "pair_id + title/benign_task",
+      "n_train": 1846,
+      "n_val": 788,
+      "load_seconds": 0.24,
+      "git_sha": "aefc4b2394a9a14166b32964b26d5f8af82aa800-dirty",
+      "cv": {
+        "counts": {
+          "char-html-none": {
+            "seconds": 13.87,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909
+          }
+        },
+        "folds": {
+          "char-html-none-mf50000-md2": {
+            "seconds": 2.66,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "char-html-none-mf50000-md5": {
+            "seconds": 2.14,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "char-html-none-mf200000-md2": {
+            "seconds": 2.66,
+            "columns": [
+              200000,
+              200000,
+              200000,
+              200000,
+              200000
+            ]
+          },
+          "char-html-none-mf200000-md5": {
+            "seconds": 2.45,
+            "columns": [
+              200000,
+              200000,
+              200000,
+              200000,
+              200000
+            ]
+          }
+        },
+        "trials": {
+          "dev0-tune-svm-char-html-none-mf50k-md2-C0.01": {
+            "fold_seconds": [
+              0.773,
+              0.784,
+              0.788,
+              0.725,
+              1.46
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md2-C0.1": {
+            "fold_seconds": [
+              2.444,
+              2.495,
+              2.295,
+              2.075,
+              1.902
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md2-C1": {
+            "fold_seconds": [
+              5.716,
+              5.666,
+              5.543,
+              4.99,
+              5.189
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md2-C10": {
+            "fold_seconds": [
+              23.261,
+              22.937,
+              23.019,
+              21.852,
+              22.014
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md5-C0.01": {
+            "fold_seconds": [
+              1.008,
+              1.458,
+              1.488,
+              1.787,
+              1.662
+            ],
+            "feature_share_seconds": 1.402
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md5-C0.1": {
+            "fold_seconds": [
+              2.154,
+              2.183,
+              2.197,
+              1.862,
+              1.77
+            ],
+            "feature_share_seconds": 1.402
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md5-C1": {
+            "fold_seconds": [
+              4.806,
+              4.958,
+              4.511,
+              4.783,
+              4.312
+            ],
+            "feature_share_seconds": 1.402
+          },
+          "dev0-tune-svm-char-html-none-mf50k-md5-C10": {
+            "fold_seconds": [
+              20.721,
+              20.488,
+              19.53,
+              19.169,
+              18.794
+            ],
+            "feature_share_seconds": 1.402
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md2-C0.01": {
+            "fold_seconds": [
+              4.749,
+              4.649,
+              5.127,
+              4.955,
+              4.815
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md2-C0.1": {
+            "fold_seconds": [
+              5.732,
+              5.609,
+              5.452,
+              2.473,
+              2.271
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md2-C1": {
+            "fold_seconds": [
+              6.4,
+              6.33,
+              6.262,
+              6.661,
+              6.56
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md2-C10": {
+            "fold_seconds": [
+              33.932,
+              34.495,
+              33.651,
+              33.446,
+              33.117
+            ],
+            "feature_share_seconds": 1.533
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md5-C0.01": {
+            "fold_seconds": [
+              3.137,
+              1.915,
+              1.396,
+              2.697,
+              3.605
+            ],
+            "feature_share_seconds": 1.48
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md5-C0.1": {
+            "fold_seconds": [
+              3.607,
+              3.277,
+              2.908,
+              4.024,
+              3.024
+            ],
+            "feature_share_seconds": 1.48
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md5-C1": {
+            "fold_seconds": [
+              7.905,
+              7.264,
+              8.13,
+              8.419,
+              7.926
+            ],
+            "feature_share_seconds": 1.48
+          },
+          "dev0-tune-svm-char-html-none-mf200k-md5-C10": {
+            "fold_seconds": [
+              32.291,
+              33.52,
+              33.092,
+              32.448,
+              31.136
+            ],
+            "feature_share_seconds": 1.48
+          }
+        },
+        "cv_wall_seconds": 171.83
+      },
+      "total_seconds": 172.12,
+      "peak_rss_mb": {
+        "self": 2168.125,
+        "children": 7.5
+      }
+    }
+  ]
+}
