@@ -58,3 +58,55 @@ uv run --python 3.12 --with-requirements data/requirements.txt \
 
 This writes six PNG charts and `FINDINGS.md`, reusing length/source caches and
 fetching missing fragment annotations. N-gram discovery uses training pages only.
+
+## Build an augmentation comparison candidate
+
+```sh
+uv run --python 3.12 --with-requirements data/requirements.txt \
+  python -m data.augment --in data/processed/train.parquet \
+  --out data/processed/train_augmented.parquet --added-pairs 5000
+```
+
+The output contains **every original training row**, plus up to 5,000 injected
+variants and 5,000 copied benign companions. Half the requested injected variants
+use relocation and half use zero-width text obfuscation. Without `--added-pairs`,
+the default requests 50% more injected pages. Unsafe cases are skipped and any
+shortfall is recorded, rather than filled with uncertain examples.
+
+Eligibility requires removing one annotated inserted block to reproduce the
+entire benign twin exactly in **both** HTML and Markdown. All HTML annotations
+must occur inside that block, and their decoded text must match its Markdown
+counterpart. HTML is never rendered back into Markdown. Relocation uses balanced
+HTML fragments at body boundaries and Markdown document boundaries; obfuscation
+preserves tags, attributes, URLs and code. Originals and held-out files are checked
+against their release hashes before and after generation.
+
+Added rows have derived pair IDs, technique tags and `source_entry_id`; original
+rows use `augmentation="none"` and their own source ID. `injection_span` is a JSON
+list of upstream HTML fragments, updated for obfuscation. These are annotation
+hints, **not Markdown offsets** or ready-made Qwen window labels. In cross-validation,
+keep source pairs, their variants and any shared template groups in the same fold.
+Copied benign companions balance labels; they add no new benign information.
+
+The command writes a separate `.manifest.json` and `.report.json` beside its output,
+and chart `eda/07_augmentation.png`. It refuses to overwrite an existing output.
+Missing prepared files are fetched from the pinned full release; annotation reads
+project only IDs and fragments. `--push` adds the candidate under `splits/v1/` and
+atomically extends the Hub manifest, preserving original split bytes. It requires
+a private destination, matching base manifest and split hashes, and an unused
+augmentation destination. Nothing is uploaded without `--push`.
+
+Treat this as an experiment: compare original and augmented training with identical
+model settings, seed and validation split. Choose each threshold by the same
+validation rule and compare recall at 1% FPR, PR-AUC and fit time. Keep test reserved
+for final evaluation. Generating variants does not establish a performance gain.
+
+The published candidate has 64,986 pages (32,493 per class).
+[AUGMENTATION_RELEASE.json](AUGMENTATION_RELEASE.json) records its pinned revision,
+checksums and checks. Download the additional training file with:
+
+```sh
+hf download sjsu-prompt-injection-detection/pid-data --repo-type dataset \
+  --revision bea5723eacc2443e8cb5ba90447e8947d1a91449 \
+  --include "splits/v1/train_augmented.parquet" --local-dir data/processed
+```
