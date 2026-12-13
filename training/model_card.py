@@ -30,7 +30,7 @@ CARD_FIELDS = (
 )
 """The fields every ``model_card.json`` has, in the order they are written."""
 
-FAMILIES = ("sklearn", "qwen-head")
+FAMILIES = ("sklearn", "qwen-head", "qwen-lora")
 """Model families ``training.detector.load_detector`` knows how to load."""
 
 VIEWS = ("markdown", "html")
@@ -108,7 +108,7 @@ def build_model_card(
 
     Args:
         name: published model name, such as ``"v0"``, ``"v1"`` or ``"final"``.
-        family: ``"sklearn"`` or ``"qwen-head"``; decides how the model is loaded.
+        family: ``"sklearn"``, ``"qwen-head"`` or ``"qwen-lora"``; selects the loader.
         view: ``"markdown"`` or ``"html"``, the page text the model reads.
         threshold: decision threshold fixed on validation.
         threshold_policy: how the threshold was chosen.

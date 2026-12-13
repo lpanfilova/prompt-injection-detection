@@ -110,7 +110,7 @@ def test_sklearn_path_does_not_import_torch(sklearn_model_dir):
     code = (
         "import sys; from training.detector import load_detector; "
         f"d = load_detector({str(sklearn_model_dir)!r}); d.score(['x']); "
-        "assert 'torch' not in sys.modules and 'transformers' not in sys.modules"
+        "assert {'torch', 'transformers', 'peft'}.isdisjoint(sys.modules)"
     )
     subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, check=True)
 

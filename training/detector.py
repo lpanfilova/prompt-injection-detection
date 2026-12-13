@@ -16,8 +16,9 @@ The implementation is chosen from ``model_card.json``'s ``family``:
 * ``"sklearn"``: ``model.joblib`` is a complete scikit-learn pipeline that takes
   raw text. The parsed HTML features also use lxml.
 * ``"qwen-head"``: ``head.pt`` plus ``qwen.json``; the frozen Qwen model is
-  loaded at the pinned revision on first use. torch and transformers are only
-  imported for this family.
+  loaded at the pinned revision on first use.
+* ``"qwen-lora"``: additionally loads PEFT weights from ``adapter/`` on first use.
+  CUDA is recommended for inference because the CPU path is slow.
 
 Texts must be in the model's ``view`` (``det.view``: ``"markdown"`` or
 ``"html"``). A prediction is 1 (injection) when ``score >= threshold``.
@@ -143,6 +144,12 @@ class QwenHeadDetector(Detector):
         super().__init__(model_dir, card)
         self.qwen_config = read_qwen_config(self.model_dir)
         self.device = device or ("cpu" if encoder is not None else default_device())
+        if encoder is None and card["family"] == "qwen-lora":
+            from training.lora_finetune import QwenLoraEncoder
+
+            if device is None and self.device == "mps":
+                self.device = "cpu"
+            encoder = QwenLoraEncoder(self.qwen_config, self.model_dir, self.device)
         self.head = load_head(self.model_dir, device=self.device)
         self.encoder = encoder or QwenEncoder(self.qwen_config, device=self.device)
 
@@ -162,6 +169,7 @@ class QwenHeadDetector(Detector):
 FAMILY_CLASSES: dict[str, type[Detector]] = {
     "sklearn": SklearnDetector,
     "qwen-head": QwenHeadDetector,
+    "qwen-lora": QwenHeadDetector,
 }
 """Maps ``model_card.json``'s ``family`` to the class that loads it."""
 
@@ -254,7 +262,7 @@ def load_detector(path_or_hf_uri: str | Path, **kwargs: Any) -> Detector:
 
     Args:
         path_or_hf_uri: a local model folder, or ``hf://<org>/pid-detector/<name>``.
-        **kwargs: passed to the detector class; for ``qwen-head`` models,
+        **kwargs: passed to the detector class; for Qwen models,
             ``device`` and ``encoder`` are accepted.
 
     Returns:

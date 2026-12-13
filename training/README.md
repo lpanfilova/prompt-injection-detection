@@ -418,3 +418,22 @@ Allow about **15–25 minutes and a 32 GB runner** for one full structural LR fi
 HF_HUB_OFFLINE=1 .venv/bin/python -m training.train --config training/configs/classical.yaml \
   --data data/processed --extras --only logreg-htmlstruct-html-none --n-jobs 4
 ```
+
+# Qwen LoRA fine-tuning (P2-11)
+
+Open [the LoRA notebook](colab/qwen_lora.ipynb) on a free Colab T4 after the team confirms that the dataset license allows Colab use. It keeps Colab's CUDA Torch and installs the remaining training pins, including PEFT. The notebook benchmarks 20 optimizer windows, estimates time for full validation, and suggests a pair count and training budget. Download its private Drive output into `training/artifacts/models/qwen-lora/`.
+
+```sh
+python -m training.lora_finetune --data auto --view markdown --max-tokens 2048 \
+  --train-pairs 500 --epochs 1 --device cuda --max-hours 3.5 --out /path/to/private/run
+# After a disconnect, repeat the same command with --resume.
+# Add --evaluate-only to finish or verify validation from the saved checkpoint.
+```
+
+The trainer uses the pinned Qwen3.5-0.8B-Base revision from `qwen_encoder.py`. Inspection of the pinned text model found six full-attention layers with `q_proj`, `k_proj`, `v_proj`, and `o_proj`, and 18 gated-delta layers with `in_proj_qkv`, `in_proj_z`, and `out_proj`. Rank-16 adapters on these projections let both attention mechanisms learn new content and output representations. The feed-forward and gated-delta decay and update-rate projections remain frozen. Alpha is 32 and adapter dropout is 0.05. The final EOS hidden state feeds the same LayerNorm/256-wide GELU classifier used by the frozen-head experiment.
+
+The default clip budget is 2,048 tokens including EOS to bound sequence compute and activation memory on the T4. Use 4,096 only after measuring it with a fresh smoke run. The trainer samples the same first seed-42 pairs as the extractor. It buckets by length, packs microbatches up to the padded-token budget, and accumulates each optimizer window over complete pairs. It uses non-reentrant gradient checkpointing, fp16 CUDA autocast, a gradient scaler, and fp32 adapter and head weights. `--cpu-fp32` is for tiny checks. The full fp32 model and its runtime can exceed 3 GB of RAM.
+
+The default schedule checks PR-AUC on the same 500 validation pages every 100 optimizer windows and selects the best subset score. Checkpoints include adapter and head weights, the optimizer, scaler, RNG, data order, and validation state. They are written every 200 windows, at validation checks, and after a handled interruption at a window boundary. An abrupt termination can lose updates since the last checkpoint. Resume with the same data, code, GPU type, and package versions. Run one writer per output folder. `--max-hours` limits the training portion of each invocation. Reserve additional time for full validation. On a time-capped run, the current weights are also eligible for export after a subset check. That extra check leaves the saved training cadence intact on resume.
+
+The output folder holds `adapter/`, `head.pt`, `qwen.json`, `model_card.json`, `history.csv`, and the optimizer checkpoint. `predictions.csv` covers every validation page, and `experiments.csv` contains one compatible `qwen_lora` row. The final threshold is fixed on full validation at at most 1% FPR. Prediction latency measures batch-one model forward and scoring, with tokenization done beforehand. `--evaluate-only` resumes scoring at the last saved block of 32 validation pages. TensorBoard events are written to `training/runs/`. Keep the output private and out of Git. Load the exported folder with `training.detector.load_detector(path)`. CUDA is recommended for inference, which is slow on CPU.
