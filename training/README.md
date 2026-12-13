@@ -370,3 +370,5 @@ python -m training.tune --config training/configs/tuning.yaml --data auto --top-
 - The total is about 60–70 minutes for the full grid of 48 trials, inside the 90-minute budget. Peak memory is about 15–20 GB.
 - If the `counts char-html` log line takes over 5 minutes, or the top 3 holds two SVMs, add `--max-trials 10`, which gives 30 trials. A killed run resumes with the same command.
 - **These are extrapolations from dev, not measurements.** The per-step timings in the log and in `summary.json` show early whether they hold.
+
+Regenerate the local P2-09 evidence tables and fact sheet with `python -m training.factsheet --experiments training/results/experiments.csv --out training/results/writeup` (see `--help` for the optional aggregate manifest).
