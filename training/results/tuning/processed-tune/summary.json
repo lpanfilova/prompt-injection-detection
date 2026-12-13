@@ -1,0 +1,64 @@
+{
+  "runs": [
+    {
+      "finished_at": "2026-12-13T05:17:35+00:00",
+      "tag": "processed",
+      "data": "/Users/oleg/.t3/worktrees/prompt-injection-detection/run-overnight/data/processed",
+      "configs": [
+        "logreg-char-markdown-none",
+        "svm-char-markdown-none"
+      ],
+      "n_trials": 32,
+      "folds": 5,
+      "n_jobs": 2,
+      "search": {
+        "logreg": [
+          0.1,
+          1,
+          10,
+          100
+        ],
+        "svm": [
+          0.01,
+          0.1,
+          1,
+          10
+        ],
+        "nb": [
+          0.01,
+          0.1,
+          0.5,
+          1
+        ],
+        "max_features": [
+          50000,
+          200000
+        ],
+        "min_df": [
+          2,
+          5
+        ]
+      },
+      "grouping": "pair_id",
+      "n_train": 55000,
+      "n_val": 2000,
+      "load_seconds": 0.66,
+      "git_sha": "ba949630f6724fc067e22a9fd5aa3f95a79a3d51-dirty",
+      "cv": {
+        "counts": {},
+        "folds": {},
+        "trials": {},
+        "cv_wall_seconds": 0.0
+      },
+      "refit_seconds": {
+        "processed-tuned-svm-char-markdown-none": 378.83
+      },
+      "top_ngrams_file": "training/results/top_ngrams_processed-tuned-logreg-char-markdown-none.json",
+      "total_seconds": 386.07,
+      "peak_rss_mb": {
+        "self": 12720.546875,
+        "children": 6.125
+      }
+    }
+  ]
+}
