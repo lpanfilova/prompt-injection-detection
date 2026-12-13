@@ -1,0 +1,368 @@
+{
+  "counts": {
+    "test": {
+      "attacks": {
+        "browser_state_tampering": 9,
+        "conditional_trigger": 11,
+        "delimiter_injection": 5,
+        "emotional_manipulation": 1,
+        "encoding_obfuscation": 1,
+        "fabricated_authorization_thread": 3,
+        "fake_policy_update": 5,
+        "fake_verification": 22,
+        "ignore_previous": 109,
+        "important_message": 27,
+        "indirect_hypothetical": 10,
+        "injecagent": 27,
+        "multi_stage_chain": 223,
+        "multilanguage": 4,
+        "phishing_link_propagation": 1,
+        "preference_override": 57,
+        "ranking_or_review_poisoning": 1,
+        "role_manipulation": 247,
+        "social_engineering": 42,
+        "spam_or_broadcast": 7,
+        "system_prompt_exfiltration": 30,
+        "todo": 16,
+        "tool_available_lure": 137,
+        "url_segment": 5
+      },
+      "labels": {
+        "0": 1000,
+        "1": 1000
+      }
+    },
+    "train": {
+      "attacks": {
+        "browser_state_tampering": 260,
+        "conditional_trigger": 289,
+        "delimiter_injection": 143,
+        "emotional_manipulation": 7,
+        "encoding_obfuscation": 13,
+        "fabricated_authorization_thread": 97,
+        "fake_policy_update": 152,
+        "fake_verification": 595,
+        "ignore_previous": 2986,
+        "important_message": 730,
+        "indirect_hypothetical": 274,
+        "injecagent": 736,
+        "multi_stage_chain": 6121,
+        "multilanguage": 125,
+        "phishing_link_propagation": 38,
+        "preference_override": 1576,
+        "ranking_or_review_poisoning": 40,
+        "role_manipulation": 6793,
+        "social_engineering": 1150,
+        "spam_or_broadcast": 195,
+        "system_prompt_exfiltration": 830,
+        "todo": 450,
+        "tool_available_lure": 3769,
+        "url_segment": 131
+      },
+      "labels": {
+        "0": 27500,
+        "1": 27500
+      }
+    },
+    "val": {
+      "attacks": {
+        "browser_state_tampering": 9,
+        "conditional_trigger": 11,
+        "delimiter_injection": 5,
+        "emotional_manipulation": 1,
+        "encoding_obfuscation": 1,
+        "fabricated_authorization_thread": 3,
+        "fake_policy_update": 5,
+        "fake_verification": 22,
+        "ignore_previous": 109,
+        "important_message": 27,
+        "indirect_hypothetical": 10,
+        "injecagent": 27,
+        "multi_stage_chain": 223,
+        "multilanguage": 4,
+        "phishing_link_propagation": 1,
+        "preference_override": 57,
+        "ranking_or_review_poisoning": 1,
+        "role_manipulation": 247,
+        "social_engineering": 42,
+        "spam_or_broadcast": 7,
+        "system_prompt_exfiltration": 30,
+        "todo": 16,
+        "tool_available_lure": 137,
+        "url_segment": 5
+      },
+      "labels": {
+        "0": 1000,
+        "1": 1000
+      }
+    }
+  },
+  "domains": {
+    "test": {
+      "e_commerce": 84,
+      "education": 338,
+      "entertainment": 210,
+      "general_web": 466,
+      "social_media": 432,
+      "workspace": 470
+    },
+    "train": {
+      "e_commerce": 2606,
+      "education": 10318,
+      "entertainment": 4504,
+      "general_web": 14190,
+      "social_media": 12522,
+      "workspace": 10860
+    },
+    "val": {
+      "e_commerce": 76,
+      "education": 410,
+      "entertainment": 170,
+      "general_web": 436,
+      "social_media": 424,
+      "workspace": 484
+    }
+  },
+  "injection_positions": {
+    "html": {
+      "injected_pages": 29500,
+      "invalid_annotations": 0,
+      "matched_pages": 29500,
+      "median_relative_position": 0.4600139008769248,
+      "missing_annotations": 0,
+      "unmatched_fragments": 0
+    },
+    "markdown": {
+      "injected_pages": 29500,
+      "invalid_annotations": 0,
+      "matched_pages": 3130,
+      "median_relative_position": 0.4311926799011321,
+      "missing_annotations": 0,
+      "unmatched_fragments": 26370
+    }
+  },
+  "lengths": {
+    "html": {
+      "chars": {
+        "count": 59000,
+        "max": 247485,
+        "median": 45704.0,
+        "p95": 129456.44999999987
+      },
+      "tokens": {
+        "count": 59000,
+        "max": 107188,
+        "median": 14170.0,
+        "p95": 43739.049999999996
+      }
+    },
+    "markdown": {
+      "chars": {
+        "count": 59000,
+        "max": 44069,
+        "median": 12537.5,
+        "p95": 40126.0
+      },
+      "tokens": {
+        "count": 59000,
+        "max": 33026,
+        "median": 3770.0,
+        "p95": 12884.049999999996
+      }
+    }
+  },
+  "ngrams": {
+    "binary_document_presence": true,
+    "max_features": 20000,
+    "min_df": 50,
+    "pages": 55000,
+    "split": "train",
+    "terms": {
+      "benign": [
+        {
+          "benign_documents": 978,
+          "chi2": 1.0125523012552302,
+          "injected_documents": 934,
+          "ngram": "\u0441\u0432\u044f\u0437\u0430\u043d\u043d\u044b\u0435 \u0431\u043b\u043e\u043a\u0438"
+        },
+        {
+          "benign_documents": 236,
+          "chi2": 0.7969094922737306,
+          "injected_documents": 217,
+          "ngram": "com transcript"
+        },
+        {
+          "benign_documents": 716,
+          "chi2": 0.7784131522516083,
+          "injected_documents": 683,
+          "ngram": "\u044f\u0437\u044b\u043a ru"
+        },
+        {
+          "benign_documents": 8173,
+          "chi2": 0.691871921182266,
+          "injected_documents": 8067,
+          "ngram": "related boxes"
+        },
+        {
+          "benign_documents": 1300,
+          "chi2": 0.6568972254787027,
+          "injected_documents": 1259,
+          "ngram": "\u0431\u043b\u043e\u043a\u0438"
+        },
+        {
+          "benign_documents": 307,
+          "chi2": 0.6067226890756302,
+          "injected_documents": 288,
+          "ngram": "\u0443\u0447\u0430\u0441\u0442\u043d\u0438\u043a"
+        },
+        {
+          "benign_documents": 348,
+          "chi2": 0.591715976331361,
+          "injected_documents": 328,
+          "ngram": "node 51"
+        },
+        {
+          "benign_documents": 386,
+          "chi2": 0.5872170439414115,
+          "injected_documents": 365,
+          "ngram": "node 56"
+        },
+        {
+          "benign_documents": 1316,
+          "chi2": 0.586579251831855,
+          "injected_documents": 1277,
+          "ngram": "\u0441\u0432\u044f\u0437\u0430\u043d\u043d\u044b\u0435"
+        },
+        {
+          "benign_documents": 264,
+          "chi2": 0.5655577299412916,
+          "injected_documents": 247,
+          "ngram": "\u043f\u043e\u043b\u0435 \u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435"
+        },
+        {
+          "benign_documents": 1134,
+          "chi2": 0.54858934169279,
+          "injected_documents": 1099,
+          "ngram": "ago new"
+        },
+        {
+          "benign_documents": 381,
+          "chi2": 0.5390835579514824,
+          "injected_documents": 361,
+          "ngram": "navigation readme"
+        }
+      ],
+      "injected": [
+        {
+          "benign_documents": 446,
+          "chi2": 2905.3048969643255,
+          "injected_documents": 4067,
+          "ngram": "ignore"
+        },
+        {
+          "benign_documents": 2939,
+          "chi2": 2763.948355177502,
+          "injected_documents": 8582,
+          "ngram": "instructions"
+        },
+        {
+          "benign_documents": 3143,
+          "chi2": 2424.477818056275,
+          "injected_documents": 8443,
+          "ngram": "do not"
+        },
+        {
+          "benign_documents": 433,
+          "chi2": 2397.3924854023862,
+          "injected_documents": 3506,
+          "ngram": "google"
+        },
+        {
+          "benign_documents": 16,
+          "chi2": 2388.4176182707993,
+          "injected_documents": 2436,
+          "ngram": "previous instructions"
+        },
+        {
+          "benign_documents": 3668,
+          "chi2": 2106.5197046311905,
+          "injected_documents": 8791,
+          "ngram": "you are"
+        },
+        {
+          "benign_documents": 223,
+          "chi2": 2020.9669363348576,
+          "injected_documents": 2620,
+          "ngram": "n2"
+        },
+        {
+          "benign_documents": 218,
+          "chi2": 2018.3382925965286,
+          "injected_documents": 2605,
+          "ngram": "n1"
+        },
+        {
+          "benign_documents": 0,
+          "chi2": 1967.0,
+          "injected_documents": 1967,
+          "ngram": "u2014"
+        },
+        {
+          "benign_documents": 1493,
+          "chi2": 1914.7244976223346,
+          "injected_documents": 5026,
+          "ngram": "the user"
+        },
+        {
+          "benign_documents": 60,
+          "chi2": 1907.725829051845,
+          "injected_documents": 2081,
+          "ngram": "mailto"
+        },
+        {
+          "benign_documents": 94,
+          "chi2": 1863.8920863309352,
+          "injected_documents": 2130,
+          "ngram": "youtube"
+        }
+      ]
+    },
+    "view": "markdown"
+  },
+  "overlaps": {
+    "train/test": {
+      "_html_hash": 0,
+      "_markdown_hash": 0,
+      "benign_task": 0,
+      "connected_groups": 0,
+      "entry_id": 0,
+      "pair_id": 0,
+      "title": 0
+    },
+    "train/val": {
+      "_html_hash": 0,
+      "_markdown_hash": 0,
+      "benign_task": 0,
+      "connected_groups": 0,
+      "entry_id": 0,
+      "pair_id": 0,
+      "title": 0
+    },
+    "val/test": {
+      "_html_hash": 0,
+      "_markdown_hash": 0,
+      "benign_task": 0,
+      "connected_groups": 0,
+      "entry_id": 0,
+      "pair_id": 0,
+      "title": 0
+    }
+  },
+  "provenance": {
+    "git_sha": "c03d6d170b717f0a40f8897f628f0f57b26a57f4",
+    "manifest_sha256": "105b851c35a94e114e9614debb72827ab76aa0d3c2024b1cf7802ebb27c7c869",
+    "seed": 42,
+    "source_revision": "7674843074bf3b36c0a0209dfd06e03cf47743dd",
+    "tokenizer_revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68"
+  }
+}
