@@ -9,13 +9,11 @@ data=data/processed
 if [[ "$PREPARE" == true ]]; then
   # Prepare the canonical splits in full; max_pairs caps training only.
   "$py" -m data.prepare --max-pairs 0 --out "$data" --push
+  "$py" -m data.augment --in "$data/train.parquet" --out "$data/train_augmented.parquet" --push
 else
-  .venv/bin/hf download "$HF_DATA_REPO" --repo-type dataset \
-    splits/v1/train.parquet splits/v1/val.parquet splits/v1/manifest.json --local-dir "$RUNNER_TEMP/splits"
-  mkdir -p "$data"
-  cp "$RUNNER_TEMP/splits/splits/v1/"* "$data/"
+  # Reuse one verified release, including augmentation; never fetch real test data.
+  "$py" -m data.fetch_release --repo "$HF_DATA_REPO" --out "$data"
 fi
-"$py" -m data.augment --in "$data/train.parquet" --out "$data/train_augmented.parquet" --push
 if [[ "$CONFIGS" != qwen ]]; then
   "$py" -m training.train --config training/configs/classical.yaml --data "$data" --max-pairs "$MAX_PAIRS" --experiments "$PIPELINE_EXPERIMENTS" --force
 fi
