@@ -14,10 +14,12 @@ Usage::
 The implementation is chosen from ``model_card.json``'s ``family``:
 
 * ``"sklearn"``: ``model.joblib`` is a complete scikit-learn pipeline that takes
-  raw text, so nothing but scikit-learn is needed (the app can stay torch-free).
+  raw text. The parsed HTML features also use lxml.
 * ``"qwen-head"``: ``head.pt`` plus ``qwen.json``; the frozen Qwen model is
-  loaded at the pinned revision on first use. torch and transformers are only
-  imported for this family.
+  loaded at the pinned revision on first use.
+* ``"line-qwen"``: a Markdown line shortlist followed by a frozen Qwen line head and page stacker.
+* ``"qwen-lora"``: additionally loads PEFT weights from ``adapter/`` on first use.
+  CUDA is recommended for inference because the CPU path is slow.
 
 Texts must be in the model's ``view`` (``det.view``: ``"markdown"`` or
 ``"html"``). A prediction is 1 (injection) when ``score >= threshold``.
@@ -32,6 +34,8 @@ from typing import Any
 
 import numpy as np
 
+from training.detector_base import Detector, _as_text_list
+from training.line_qwen import LineQwenDetector
 from training.model_card import read_model_card
 
 HF_SCHEME = "hf://"
@@ -39,56 +43,6 @@ HF_SCHEME = "hf://"
 
 MODEL_FILE = "model.joblib"
 """File name of a classical model's pipeline inside its folder."""
-
-
-def _as_text_list(texts: str | Iterable[str]) -> list[str]:
-    """Accept one string or any iterable of strings (list, array, pandas Series)."""
-    if isinstance(texts, str):
-        return [texts]
-    return ["" if text is None else str(text) for text in texts]
-
-
-class Detector:
-    """Common behaviour of every detector: threshold, card and ``predict``.
-
-    Subclasses implement :meth:`score`.
-
-    Attributes:
-        model_dir: the local folder the model was loaded from.
-        card: the contents of ``model_card.json``.
-        threshold: decision threshold fixed on validation.
-    """
-
-    def __init__(self, model_dir: str | Path, card: dict[str, Any]):
-        """Keep the folder and card; subclasses load their weights."""
-        self.model_dir = Path(model_dir)
-        self.card = card
-        self.threshold = float(card["threshold"])
-
-    @property
-    def name(self) -> str:
-        """Model name from the card, such as ``"v0"``."""
-        return str(self.card["name"])
-
-    @property
-    def view(self) -> str:
-        """The page text the model expects: ``"markdown"`` or ``"html"``."""
-        return str(self.card["view"])
-
-    def score(self, texts: str | Iterable[str]) -> np.ndarray:
-        """Return the injection probability of each page as floats from 0 to 1."""
-        raise NotImplementedError
-
-    def predict(self, texts: str | Iterable[str]) -> np.ndarray:
-        """Return 1 (injection) or 0 (benign) per page, using :attr:`threshold`."""
-        return (self.score(texts) >= self.threshold).astype(int)
-
-    def __repr__(self) -> str:
-        """Short description with name, family, view and threshold."""
-        return (
-            f"{type(self).__name__}(name={self.name!r}, family={self.card['family']!r}, "
-            f"view={self.view!r}, threshold={self.threshold:.6g})"
-        )
 
 
 class SklearnDetector(Detector):
@@ -143,6 +97,12 @@ class QwenHeadDetector(Detector):
         super().__init__(model_dir, card)
         self.qwen_config = read_qwen_config(self.model_dir)
         self.device = device or ("cpu" if encoder is not None else default_device())
+        if encoder is None and card["family"] == "qwen-lora":
+            from training.lora_finetune import QwenLoraEncoder
+
+            if device is None and self.device == "mps":
+                self.device = "cpu"
+            encoder = QwenLoraEncoder(self.qwen_config, self.model_dir, self.device)
         self.head = load_head(self.model_dir, device=self.device)
         self.encoder = encoder or QwenEncoder(self.qwen_config, device=self.device)
 
@@ -162,6 +122,8 @@ class QwenHeadDetector(Detector):
 FAMILY_CLASSES: dict[str, type[Detector]] = {
     "sklearn": SklearnDetector,
     "qwen-head": QwenHeadDetector,
+    "qwen-lora": QwenHeadDetector,
+    "line-qwen": LineQwenDetector,
 }
 """Maps ``model_card.json``'s ``family`` to the class that loads it."""
 
@@ -254,7 +216,7 @@ def load_detector(path_or_hf_uri: str | Path, **kwargs: Any) -> Detector:
 
     Args:
         path_or_hf_uri: a local model folder, or ``hf://<org>/pid-detector/<name>``.
-        **kwargs: passed to the detector class; for ``qwen-head`` models,
+        **kwargs: passed to the detector class; for Qwen models,
             ``device`` and ``encoder`` are accepted.
 
     Returns:

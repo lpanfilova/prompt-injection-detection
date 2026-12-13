@@ -1,0 +1,16 @@
+# P2-11: Qwen3.5-0.8B-Base attention adapters and a final-token Markdown classifier.
+rank: 16
+alpha: 32
+lora_dropout: 0.05
+head_width: 256
+head_dropout: 0.2
+adapter_lr: 0.0002
+head_lr: 0.001
+weight_decay: 0.01
+grad_accum_pairs: 2
+length_bucket_pairs: 32
+eval_every: 100
+val_pages: 500
+patience: 5
+save_every: 200
+log_every: 10

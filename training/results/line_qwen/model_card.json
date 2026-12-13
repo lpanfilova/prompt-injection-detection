@@ -1,0 +1,56 @@
+{
+  "name": "line-qwen-v1",
+  "version": "line-qwen-v1",
+  "family": "line-qwen",
+  "view": "markdown",
+  "threshold": 0.8433105831521421,
+  "threshold_policy": "lowest score with validation FPR <= 1%",
+  "train_manifest_sha": "8bbf69a314c9a05f22f360bdca80344b699ecc7ce632e304e1e7a9e062447dd0",
+  "val_metrics": {
+    "n": 2000,
+    "n_pos": 1000,
+    "n_neg": 1000,
+    "threshold": 0.8433105831521421,
+    "accuracy": 0.937,
+    "precision": 0.9888143176733781,
+    "recall": 0.884,
+    "f1": 0.9334741288278775,
+    "fpr": 0.01,
+    "tp": 884,
+    "fp": 10,
+    "tn": 990,
+    "fn": 116,
+    "roc_auc": 0.9833594999999999,
+    "pr_auc": 0.9867234213280811,
+    "recall_at_1fpr": 0.884,
+    "pair_accuracy": 0.874,
+    "pair_ranking": 0.985,
+    "n_pairs": 1000,
+    "p50_ms": 224.19404150059563,
+    "p95_ms": 739.8112499995469
+  },
+  "params": {
+    "shortlist_k": 8,
+    "seed": 42,
+    "folds": 2,
+    "page_features": [
+      "s1max",
+      "s1top2",
+      "q_mlpmax",
+      "q_mlptop2"
+    ],
+    "head_hidden_layers": [
+      256
+    ],
+    "head_alpha": 0.001,
+    "head_max_iter": 200,
+    "head_early_stopping": true,
+    "stacker_c": 1,
+    "n_extra_pairs": 4000,
+    "line_model_git_sha": "302ad3a062d12b595f008fa26615ba263735b8af",
+    "shortlist_sha256": "be294b3d51386b1c7169795f8b011e6b720d3e1dd001bc5dc04426f28458082c",
+    "extra_shortlist_sha256": "b6857cb9f676bd07450a1f20ca9fd24f15fbb05de9ec9b68157cec126e2e392b"
+  },
+  "created_at": "2026-12-13T19:47:29+00:00",
+  "git_sha": "2c4b900b29300255df3699f09f145bd601a91d89"
+}

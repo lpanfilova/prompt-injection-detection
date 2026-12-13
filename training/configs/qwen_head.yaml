@@ -1,0 +1,35 @@
+# Classifier head on frozen Qwen features + ablations (PLAN section 7.2, task P2-07).
+# Run: python -m training.train --config training/configs/qwen_head.yaml [--features <run folder>] [--download]
+# CPU only: the features come from python -m training.qwen_embed (local GPU, overnight).
+family: qwen_head
+seed: 42
+features: training/artifacts/qwen_features   # a feature run folder, or the parent holding <feature_tag>/<feature_run>
+feature_tag: v1
+feature_run: clip4096-markdown
+feature_kind: last        # main run: final-token state ("mean" = average over tokens)
+download: false           # true = fetch features/qwen/<tag>/<run>/ from HF_DATA_REPO when missing locally
+model_name: qwen-head     # the best full-data clip run is copied to training/artifacts/models/<model_name>/
+
+head:                     # LayerNorm(h) -> Linear(h, 256) -> GELU -> Dropout(0.2) -> Linear(256, 1) -> sigmoid
+  kind: mlp
+  width: 256
+  dropout: 0.2
+
+train:                    # BCEWithLogitsLoss(pos_weight = n_benign / n_injected), AdamW
+  lr: 0.001
+  weight_decay: 0.01
+  batch_size: 64
+  max_epochs: 200         # safety cap; early stopping normally ends training much sooner
+  patience: 5             # stop when validation PR-AUC has not improved for 5 epochs; best epoch restored
+
+ablations:
+  head: [linear]                  # 1. plain logistic layer vs the MLP
+  windows: true                   # 2. clip vs windows, only if a windows*-<view> feature folder exists
+  pooling: true                   # 3. final-token vs mean-over-tokens features
+  learning_curve: [0.25, 0.5]     # 4. share of training pairs (100% is the main run)
+
+paths:
+  experiments: training/results/experiments.csv
+  results: training/results/qwen_head        # predictions.csv (validation), history.csv, learning_curve.csv
+  models: training/artifacts/models          # qwen_head/<run_id>/ per run, plus <model_name>/
+  runs: training/runs                        # TensorBoard logs (git-ignored; pushed to the model repo)
