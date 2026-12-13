@@ -1,3 +1,2 @@
-fsspec==2025.3.0
-huggingface-hub==2.7.0
-pyarrow==26.0.1
+# Compatibility entry point used by fixture CI and earlier inspection commands.
+-r requirements.txt

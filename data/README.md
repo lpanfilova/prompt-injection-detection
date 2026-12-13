@@ -48,3 +48,13 @@ For a development sample, use `--max-pairs 1000` (outputs: `data/processed/sampl
 it cannot overwrite the existing sample or full release. See
 [DATASET_INSPECTION.md](DATASET_INSPECTION.md) for field mappings and license details,
 or `python -m data.prepare --help` for options.
+
+## Explore the data
+
+```sh
+uv run --python 3.12 --with-requirements data/requirements.txt \
+  python -m data.eda --in data/processed --out data/eda
+```
+
+This writes six PNG charts and `FINDINGS.md`, reusing length/source caches and
+fetching missing fragment annotations. N-gram discovery uses training pages only.
