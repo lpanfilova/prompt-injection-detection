@@ -1,0 +1,117 @@
+name: Train and evaluate
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Fixture checks, private sample rehearsal, or full validation and publication
+        type: choice
+        options: [fixture, sample, real]
+        default: fixture
+      run_prepare:
+        description: Prepare data from source (real mode only)
+        type: boolean
+        default: false
+      max_pairs:
+        description: Training pair cap (0 for all)
+        type: string
+        default: "0"
+      configs:
+        description: Training configurations (fixture always checks classical)
+        type: choice
+        options: [classical, classical-and-qwen, qwen]
+        default: classical
+permissions:
+  contents: read
+concurrency:
+  group: training-${{ inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      MODE: ${{ inputs.mode }}
+      CONFIGS: ${{ inputs.configs }}
+      MAX_PAIRS: ${{ inputs.max_pairs }}
+      PREPARE: ${{ inputs.run_prepare }}
+      HF_DATA_REPO: ${{ vars.HF_DATA_REPO || 'sjsu-prompt-injection-detection/pid-data' }}
+      HF_MODEL_REPO: ${{ vars.HF_MODEL_REPO || 'sjsu-prompt-injection-detection/pid-detector' }}
+      MPLBACKEND: Agg
+      PIPELINE_EXPERIMENTS: training/artifacts/pipeline-experiments.csv
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "**/requirements*.txt"
+      - name: Check team handoffs before installing dependencies
+        shell: bash
+        run: |
+          [[ "$MAX_PAIRS" =~ ^[0-9]+$ ]] || { echo "::error::max_pairs must be a nonnegative integer"; exit 1; }
+          required=(training/train.py evaluation/evaluate.py evaluation/requirements.txt)
+          if [[ "$MODE" != real || "$CONFIGS" != qwen ]]; then required+=(training/configs/classical.yaml); fi
+          if [[ "$MODE" == real ]]; then
+            required+=(data/augment.py)
+            if [[ "$PREPARE" == true ]]; then required+=(data/prepare.py); fi
+            if [[ "$CONFIGS" != classical ]]; then required+=(training/configs/qwen_head.yaml); fi
+          fi
+          missing=0
+          for file in "${required[@]}"; do
+            if [[ ! -f "$file" ]]; then echo "::error file=$file::Missing team handoff on this revision"; missing=1; fi
+          done
+          exit "$missing"
+      - name: Cache the public Qwen checkpoint
+        if: inputs.mode == 'real' && inputs.configs != 'classical'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B-Base
+          key: qwen-base-${{ runner.os }}-${{ hashFiles('training/qwen_encoder.py', 'training/configs/qwen_head.yaml') }}
+      - name: Install dependencies
+        shell: bash
+        run: bash infra/pipeline_env.sh
+      - name: Train and check the synthetic fixtures
+        if: inputs.mode == 'fixture'
+        run: |
+          .venv/bin/python -m training.train --config training/configs/classical.yaml --data fixture --only logreg --experiments "$PIPELINE_EXPERIMENTS" --force
+          .eval-venv/bin/python -m evaluation.evaluate --demo --out evaluation/results --seed 42
+      - name: Rehearse the trainer-to-evaluator handoff on the private sample
+        if: inputs.mode == 'sample'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: .venv/bin/python -m infra.run_sample --out "$RUNNER_TEMP/pid-sample" --eval-python .eval-venv/bin/python
+      - name: Prepare, train and validate on team data
+        if: inputs.mode == 'real'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: bash infra/run_validation.sh
+      - name: Collect aggregate results and TensorBoard logs
+        if: inputs.mode != 'sample'
+        run: |
+          root=evaluation/results
+          if [ "$MODE" = fixture ]; then root="$root/demo"; fi
+          .venv/bin/python -m infra.pipeline_artifacts "$root" "$RUNNER_TEMP/publish"
+          scope=val
+          if [ "$MODE" = fixture ]; then scope=fixture; fi
+          cat "$RUNNER_TEMP/publish/results/$scope/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Inspect TensorBoard training and evaluation event tags
+        if: inputs.mode != 'sample'
+        run: .eval-venv/bin/tensorboard --inspect --logdir "$RUNNER_TEMP/publish/runs"
+      - name: Save run evidence
+        if: inputs.mode != 'sample'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.mode }}-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publish/
+          if-no-files-found: error
+      - name: Publish validation results and dashboard to the model Hub
+        if: inputs.mode == 'real'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          # Add only deployment files from freshly trained models. Exclude
+          # per-page predictions and local training diagnostics.
+          .venv/bin/python -m infra.pipeline_artifacts --add-models training/artifacts/models "$RUNNER_TEMP/publish"
+          .venv/bin/hf upload "$HF_MODEL_REPO" "$RUNNER_TEMP/publish" . --repo-type model
+          echo "[View TensorBoard](https://huggingface.co/$HF_MODEL_REPO/tfevents)" >> "$GITHUB_STEP_SUMMARY"
