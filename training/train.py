@@ -376,7 +376,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> list[dict[str, Any]]:
-    """Command-line entry point: load the config and data, run the grid, optionally push."""
+    """Command-line entry point: load the config and data, run the grid, optionally push.
+
+    A config with ``family: qwen_head`` is handed to :func:`training.train_head.main`.
+    """
+    peek = argparse.ArgumentParser(add_help=False)
+    peek.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    if (yaml.safe_load(peek.parse_known_args(argv)[0].config.read_text()) or {}).get("family") == "qwen_head":
+        from training.train_head import main as train_head_main
+        return train_head_main(argv)
     args = parse_args(argv)
     load_dotenv()
     settings = load_config(args.config)

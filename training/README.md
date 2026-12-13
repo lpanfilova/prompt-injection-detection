@@ -222,3 +222,68 @@ Apple M1 Pro (32 GB), MPS, fp16, `--batch-tokens 16384 --max-batch 16`, two sess
 - transformers falls back to its reference PyTorch kernels for the gated delta-rule layers on MPS, which caps the speed.
 - At about 1,700 pages/hour, val + test (4,000 pages) take about 2.4 h, and each 1,000 training pairs (2,000 pages) adds about 1.2 h.
 - Sanity check: an untuned logistic regression on the final-token features of these 200 pages, split 140/60 by pair, reached a held-out PR-AUC of 0.78 (mean features: 0.79). It only shows that the features carry signal; it is not a result.
+
+# Classifier head on the Qwen features + ablations (P2-07)
+
+`python -m training.train --config training/configs/qwen_head.yaml` (the same as `python -m training.train_head`) trains the PLAN 7.2 head on the saved features, on the CPU, with no Qwen model loaded:
+
+- **Head** (`training/head.py`): `LayerNorm(h) → Linear(h, 256) → GELU → Dropout(0.2) → Linear(256, 1) → sigmoid`.
+- **Training:** `BCEWithLogitsLoss` with `pos_weight = n_benign / n_injected`, AdamW (learning rate 1e-3, weight decay 1e-2), batch size 64, seed 42 with deterministic kernels.
+  - Validation PR-AUC is checked after every epoch. Training stops when it hasn't improved for 5 epochs, and the best epoch's weights are restored.
+  - Features are loaded once into in-memory tensors, with no `DataLoader`.
+- **Threshold:** the lowest validation score with a validation FPR of at most 1% (`training/metrics.py`). Validation only picks the epoch and the threshold. The head is never fitted on it. **The test split is never read.**
+- **Runs**, one `experiments.csv` row each, with family `qwen_head`:
+
+| Run | What changes | Run id (with `v1` features) |
+|---|---|---|
+| main | MLP, final-token features, all training pairs | `qwen_head-v1-clip4096-markdown-last-mlp-p100` |
+| ablation 1 | plain logistic layer (`LayerNorm → Linear(h, 1)`) | `...-last-linear-p100` |
+| ablation 2 | `windows` features. Runs only if a `windows*-markdown` folder sits next to the `clip` one, and is otherwise skipped with a `SKIP ablation 2` line | `qwen_head-v1-windows...-last-mlp-p100` |
+| ablation 3 | mean-over-tokens features | `...-mean-mlp-p100` |
+| ablation 4 | 25% and 50% of the training **pairs**, drawn by pair with seed 42, so twins stay together and 25% ⊂ 50% | `...-last-mlp-p25`, `...-p50` |
+
+- **Outputs per run:**
+  - `training/results/qwen_head/<run_id>/predictions.csv` (validation, PLAN 6.4 columns) and `history.csv` (losses and PR-AUC per epoch).
+  - A model folder in `training/artifacts/models/qwen_head/<run_id>/`.
+  - TensorBoard logs in `training/runs/<run_id>/`: train and validation loss, validation PR-AUC and ROC-AUC per epoch, the PR curve and HParams.
+- **Learning curve:** `training/results/qwen_head/learning_curve.csv`, plus TensorBoard `runs/qwen_head-learning_curve/`, which plots validation PR-AUC against training pairs.
+- **Best model:** the best full-data `clip` run is copied to `training/artifacts/models/qwen-head/`. "Best" means validation recall at 1% FPR, with PR-AUC breaking ties (PLAN 7.4). The folder holds:
+  - `head.pt`
+  - `qwen.json`: the feature run's own settings (model, pinned revision, `clip` 4,096 first + last tokens, EOS) with `pooling` set to the features it was trained on.
+  - `model_card.json`, with family `qwen-head`.
+  - `load_detector("training/artifacts/models/qwen-head")` loads it, and Qwen is only downloaded on the first `score` call.
+- **Rerunning:** finished run ids are skipped, and `--force` reruns them. The results, artifacts and runs folders are git-ignored. Only `experiments.csv` is committed.
+
+## Sunday-morning commands
+
+Run them from the repository root, after the overnight `qwen_embed` run has finished (locally, or uploaded to the dataset repo):
+
+```sh
+# 1. Check the features (page counts per split, quick sanity probe).
+.venv/bin/python -m training.qwen_features --dir training/artifacts/qwen_features/v1/clip4096-markdown --probe
+
+# 2. Train the head and every ablation (CPU, well under a minute).
+#    Add --download if the features are only on HF_DATA_REPO (features/qwen/v1/clip4096-markdown/).
+.venv/bin/python -m training.train --config training/configs/qwen_head.yaml
+
+# 3. Look at the curves.
+.venv/bin/tensorboard --logdir training/runs
+
+# 4. When the numbers look right, upload the model folders, the TensorBoard logs and experiments.csv to HF_MODEL_REPO.
+#    Finished runs are skipped, so this only pushes.
+.venv/bin/python -m training.train --config training/configs/qwen_head.yaml --push
+```
+
+If the features came from a different `--train-pairs` or tag, pass `--features <run folder>` (or `--feature-tag`). `--feature-kind mean` makes mean pooling the main run.
+
+**Dry run without real features:**
+
+```sh
+.venv/bin/python -m training.synthetic_features --out /tmp/qwen_synth/synthetic/clip4096-markdown --pairs 2000 --val-pairs 1000
+.venv/bin/python -m training.train --config training/configs/qwen_head.yaml --features /tmp/qwen_synth/synthetic/clip4096-markdown --output-root /tmp/qwen_head_out
+```
+
+**Measured (Apple M1 Pro, CPU, synthetic 1,024-dimensional features in the real format):**
+- 2,000 training pairs (4,000 pages) and 1,000 validation pairs: the MLP took about 0.11 s per epoch, and the logistic layer about 0.04 s.
+- All 5 runs finished in about 8 s.
+- On the 200 real dev pages (split 70/30 by pair, in memory), all 5 runs took 2.7 s.
