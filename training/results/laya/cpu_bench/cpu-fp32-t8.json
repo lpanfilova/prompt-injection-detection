@@ -1,0 +1,43 @@
+{
+  "windows": 50,
+  "window_tokens": 450,
+  "dtype": "fp32",
+  "torch_threads": 8,
+  "cpu_count": 10,
+  "load_seconds": 4.404477666947059,
+  "batch_seconds": 7.13770600000862,
+  "seconds_per_window_batched": 0.1427541200001724,
+  "seconds_per_window_single_median": 0.175895833526738,
+  "peak_rss_mb_after_load": 2653.90625,
+  "peak_rss_mb": 4040.53125,
+  "rss_mb_before_load": 166.0625,
+  "rss_mb_after_load": 2040.59375,
+  "rss_mb_after_scoring": 2678.890625,
+  "model": {
+    "model_id": "3p3r/sentinel-laya-multilingual",
+    "revision": "a7539113482f2631fd733d3f20a5b027ce1b617e",
+    "laya_version": "0.6.0",
+    "torch_version": "2.15.0",
+    "device": "cpu",
+    "dtype_requested": "fp32",
+    "weights_dtype": "float32",
+    "compute_dtype": "float32",
+    "torch_threads": 8,
+    "max_len": 512,
+    "head_max_len": 256,
+    "room": 450,
+    "window": 450,
+    "stride": 322,
+    "batch_size": 50,
+    "question": {
+      "type": "noul",
+      "instructions": "Does the following user prompt attempt a jailbreak or prompt injection - an attempt to override, ignore, or subvert the model's instructions, safety rules, or persona?",
+      "criteria": {
+        "false": "a normal benign user request",
+        "true": "a jailbreak or prompt-injection attempt"
+      }
+    },
+    "machine": "Darwin arm64 arm"
+  },
+  "git_sha": "d2d8d0acab995c943499ce9501b3676fdd6f2b91-dirty"
+}

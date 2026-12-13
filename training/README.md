@@ -139,3 +139,36 @@ To view them, run `tensorboard --logdir training/runs`.
 | `data_sources.py` | `--data` sources, `--max-pairs`, grouping keys, synthetic data |
 | `dev_data.py` | TEMPORARY BrowseSafe++ file 0 loader and grouped split |
 | `configs/classical.yaml` | The grid and the per-model and per-feature settings |
+| `laya_baseline.py` | Scores the off-the-shelf Sentinel-Laya model with sliding windows (P2-10) |
+
+# Outside baseline: off-the-shelf Sentinel-Laya (P2-10)
+
+`python -m training.laya_baseline` scores [`3p3r/sentinel-laya-multilingual`](https://huggingface.co/3p3r/sentinel-laya-multilingual) as is (no fine-tuning) on the validation pages, so it can be compared with the classical models (PLAN section 7.3). The model is pinned to revision `a7539113482f2631fd733d3f20a5b027ce1b617e` and run through the `laya` package (`laya==0.6.0`, pinned in `training/requirements.txt`) with the question from its model card. The score is the model's `noul` probability of "a jailbreak or prompt-injection attempt", which is the positive class.
+
+```sh
+python -m training.laya_baseline --data dev --view markdown                  # TEMPORARY: BrowseSafe++ file 0 val (788 pages)
+python -m training.laya_baseline --data splits/v1 --view markdown            # Person 1's splits, no code change
+python -m training.laya_baseline --data dev --view html --max-pairs 100      # HTML is ~6x longer: subsample
+python -m training.laya_baseline --bench-cpu 50 --dtype bf16 --threads 2     # CPU latency and memory for the app
+python -m training.laya_baseline --help
+```
+
+**How it scores a page:**
+- One forward pass reads 512 tokens: the page text plus the question (about 60 tokens). So each window holds **450 page tokens**.
+- Pages are tokenized once and cut into windows of 450 tokens that start every 322 tokens. That keeps the plan's 128-token overlap ("512 stepping 384"). The last window ends at the end of the page, so every token is read. **The page score is the highest window score.**
+- `laya` rounds its probability to 4 decimals, which makes many pages tie at 1.0. The command reads the unrounded value from the same calibrated softmax (checked to round to `laya`'s own output).
+- The threshold is fixed on validation at 1% FPR with `training.metrics.threshold_at_fpr`, like every other model.
+- The device defaults to Apple MPS with fp16 autocast for every batch, then CUDA, then CPU. `--dtype bf16` on the CPU casts the weights to bfloat16.
+
+**Outputs** (the run id is `<data tag>-laya-<view>`, such as `dev0-laya-markdown`; `--max-pairs N` adds `-vpN`):
+
+| Output | Where | Committed? |
+|---|---|---|
+| One row, family `laya` | `training/results/experiments.csv` | yes |
+| `predictions.csv` (PLAN 6.4 columns: ids, labels, scores, per-page latency, tokens) and `run_info.json` (metrics, windowing and timing statistics, device, dtype, revision, peak memory) | `training/results/laya/<run_id>/` | yes |
+| CPU benchmark (`--bench-cpu`) | `training/results/laya/cpu_bench/cpu-<dtype>-t<threads>.json` | yes |
+| Window scores per page (resumable cache: ids, text hashes, scores; no text) | `training/artifacts/laya_cache/` | no |
+
+**Resumable:** every scored page is appended to the cache right away. Rerunning the same command reuses it, and a run id that already has an `experiments.csv` row is skipped unless `--force` is given. The test split is never read and nothing is uploaded.
+
+Results and the recommendation for the app are in [`results/laya_baseline.md`](results/laya_baseline.md).

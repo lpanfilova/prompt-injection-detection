@@ -9,3 +9,6 @@ transformers==5.27.1
 pandas==3.1.2
 pyyaml==6.0.4
 tensorboard==2.22.0
+laya==0.6.0
+vegaml==0.20.8
+cryptography==51.0.1
