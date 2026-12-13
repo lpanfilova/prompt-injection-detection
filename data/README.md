@@ -31,6 +31,36 @@ uv run --python 3.12 --with-requirements data/requirements.txt \
   --max-pairs 20 --val-pairs 2 --test-pairs 2 --out /tmp/pid-fixture-splits
 ```
 
+The augmentation integration check also runs directly on the invented fixture:
+
+```sh
+uv run --python 3.12 --with-requirements data/requirements.txt \
+  python -m data.augment --in data/fixtures/tiny.parquet \
+  --out /tmp/pid-fixture-augmentation/train_augmented.parquet
+```
+
+This treats all 40 fixture pages as training input and adds 10 injected variants
+with 10 benign companions by default. Annotations come from the known invented
+pages; nothing is fetched from Hugging Face. Temporary empty synthetic holdouts
+exercise the same integrity checks. The fixture directory is unchanged, and the
+output, receipts and chart go beside the requested output. `--push` is rejected
+for synthetic input. Use a fresh output directory when repeating the command.
+
+## Reuse published data in the validation pipeline
+
+```sh
+uv run --python 3.12 --with-requirements data/requirements.txt \
+  python -m data.fetch_release --out /tmp/pid-released-data
+```
+
+This requires read access to the private project dataset. It fetches the exact
+revision in `AUGMENTATION_RELEASE.json`, verifies the manifest and file checksums,
+and saves training, validation and augmented training files. It never downloads
+test data or publishes anything. Matching local files are reused; conflicting
+files are refused. Normal `infra/run_validation.sh` runs use this command.
+The explicit `PREPARE=true` path remains a prepare-and-publish operation for a new
+release; existing releases remain protected against overwrite.
+
 ## Prepare the full dataset
 
 This requires approved BrowseSafe++ access and a token with gated-data read permission:
