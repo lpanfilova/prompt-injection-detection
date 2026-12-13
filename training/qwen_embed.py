@@ -637,11 +637,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "<out>/<tag>/<policy><max_tokens>-<view>/ (git-ignored); --push uploads them to the private "
             "HF_DATA_REPO under features/qwen/."),
         epilog=("Overnight run (Apple GPU): caffeinate -i python -m training.qwen_embed --data auto "
-                "--splits val,train,test --train-pairs 1000 --policy clip --max-tokens 4096 --view markdown"),
+                "--splits val,test,train --train-pairs 2000 --policy clip --max-tokens 4096 --view markdown --dtype fp16"),
     )
     parser.add_argument("--policy", choices=["clip", "windows"], default="clip",
                         help="how a long page is fitted: clip = keep start and end; windows is not implemented")
-    parser.add_argument("--splits", default="val,train,test",
+    parser.add_argument("--splits", default="val,test,train",
                         help="comma-separated splits, processed in this order (a split absent from --data is skipped)")
     parser.add_argument("--data", default="auto",
                         help="auto | dev (TEMPORARY: BrowseSafe++ file 0, no test) | fixture | a local folder | "

@@ -184,11 +184,11 @@ Results and the recommendation for the app are in [`results/laya_baseline.md`](r
 
 ## Overnight command
 
-Run it from the repository root once Person 1's `splits/v1` exist (in `data/processed/` or the dataset repo). `caffeinate -i` keeps the Mac awake; `val` goes first so the threshold split is never the one cut short.
+Run it from the repository root once Person 1's `splits/v1` exist (in `data/processed/` or the dataset repo). `caffeinate -i` keeps the Mac awake. The order `val,test,train` finishes the fixed splits first (about 2.4 h for 4,000 pages); training pairs then accumulate in seed-42 shuffle order, so stopping the run at any point leaves a clean, smaller `--train-pairs` sample.
 
 ```sh
-caffeinate -i .venv/bin/python -m training.qwen_embed --data auto --splits val,train,test \
-  --train-pairs 1000 --policy clip --max-tokens 4096 --view markdown --dtype fp16 \
+caffeinate -i .venv/bin/python -m training.qwen_embed --data auto --splits val,test,train \
+  --train-pairs 2000 --policy clip --max-tokens 4096 --view markdown --dtype fp16 \
   --out training/artifacts/qwen_features 2>&1 | tee -a training/artifacts/qwen_embed.log
 ```
 
@@ -207,3 +207,18 @@ meta, X = load_feature_frame(run_dir, "val", "last")   # adds pair_id, n_tokens,
 ```
 
 `python -m training.qwen_features --dir <run folder> --probe` prints the page counts and fits an untuned logistic regression on the training pages (grouped by pair) as a sanity check.
+
+## Measured on the development set (BrowseSafe++ file 0, Markdown, 4,096 tokens)
+
+Apple M1 Pro (32 GB), MPS, fp16, `--batch-tokens 16384 --max-batch 16`, two sessions of 100 training pages each (the second resumed the first):
+
+| Session | Seconds for 100 pages | Pages/hour | Tokens/second | Mean tokens/page | Peak GPU memory | Peak RSS |
+|---|---|---|---|---|---|---|
+| 1 | 217 | 1,656 | 1,193 | 2,593 | 6.4 GB | 4.6 GB |
+| 2 | 207 | 1,735 | 1,202 | 2,494 | 6.4 GB | 4.6 GB |
+
+- 32.5% of pages were clipped (median page: 2,690 tokens).
+- fp16 against fp32 on 20 pages (batch size 1): the largest cosine distance was 5.0e-6 for final-token features and 2.4e-7 for mean features, with no non-finite values. bf16 was worse (3.0e-4) and is not used.
+- transformers falls back to its reference PyTorch kernels for the gated delta-rule layers on MPS, which caps the speed.
+- At about 1,700 pages/hour, val + test (4,000 pages) take about 2.4 h, and each 1,000 training pairs (2,000 pages) adds about 1.2 h.
+- Sanity check: an untuned logistic regression on the final-token features of these 200 pages, split 140/60 by pair, reached a held-out PR-AUC of 0.78 (mean features: 0.79). It only shows that the features carry signal; it is not a result.
