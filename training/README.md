@@ -50,7 +50,7 @@ det.threshold, det.view, det.card # threshold fixed on validation, "html"/"markd
 
 `model_card.json`'s `family` picks the loader:
 
-- `sklearn`: `model.joblib`, a full scikit-learn pipeline on raw text. It needs scikit-learn and joblib only, never torch.
+- `sklearn`: `model.joblib`, a full scikit-learn pipeline on raw text. Install scikit-learn and joblib, plus lxml for parsed HTML features.
 - `qwen-head`: `head.pt` (the PLAN 7.2 head) and `qwen.json` (base model, pinned revision, `clip` policy, token limit, pooling). Qwen loads at the pinned revision the first time `score` is called.
 
 Feed each model the text view in `det.view`. v0 reads raw HTML.
@@ -305,7 +305,7 @@ python -m training.select_best --family classical --tag <data tag> --name v1 --p
 
 **What `training.tune` does:**
 1. It ranks the comparison rows of the same data tag in `experiments.csv` by PLAN 7.4 and takes the top `--top-k` (default 3). Run ids `<tag>-<model>-<features>-<view>-<augmentation>` are comparison rows. `--configs logreg-char-html-none,...` names the configurations by hand instead.
-2. It cross-validates every grid point: `C` or `alpha` × `max_features` {50k, 200k} × `min_df` {2, 5}, which is 16 trials per configuration. `--max-trials N` keeps a seeded random N per configuration.
+2. It cross-validates every grid point, crossing `C` or `alpha` with `max_features` {50k, 200k} and `min_df` {2, 5}. The wider C search gives 24 trials per LR or SVM configuration. Naive Bayes has 16 trials. `--max-trials N` keeps a seeded random N per configuration.
    - **Folds:** `GroupKFold` folds keep both pages of a pair together. An augmented page goes with its source pair. Pairs that share a `title`, `benign_task` or split-group column are merged with a union-find, whenever the split file has those columns. They're used for grouping only and never reach a model.
    - **Scoring:** folds are scored by PR-AUC.
 3. It logs every trial to `experiments.csv` as `<tag>[-cv<N>]-tune-<config>-mf<..>-md<..>-<C|alpha><..>`, with `cv_pr_auc` filled and the validation columns empty. `params_json` holds the per-fold PR-AUCs and fit times. HParams go to `training/runs/<tag>-tune/<trial_id>/`.
@@ -322,7 +322,7 @@ python -m training.select_best --family classical --tag <data tag> --name v1 --p
 **No leakage, with one tokenization per view.** `training/feature_selection.py` explains this in detail. Pages are counted once per view and feature type. Each fold then fits its own `min_df`/`max_features` selection and IDF on its training rows only, which is exactly what a `TfidfVectorizer` fitted inside the fold computes. A test checks this equivalence. For hashed character features, the same selection runs over hash buckets, so `max_features`/`min_df` mean the same thing for both feature types. The refitted model is `hash → ColumnSelector → TfidfTransformer → classifier`, and it still takes raw text.
 
 **Other behaviour:**
-- **Resumable:** finished trial ids are skipped, and so are refits whose model folder exists. `--force` reruns them, and `--stage cv|refit` runs one stage.
+- **Resumable:** finished trial ids are skipped. A saved refit is reused when its source trial is still the CV winner. `--force` reruns them, and `--stage cv|refit` runs one stage.
 - **`--cv-max-pairs N`:** cross-validates on N random training pairs (seed 42) and refits on all of them. The trial ids get `-cv<N>`, so runs on different subsets never mix.
 - **joblib memmaps** go to `training/artifacts/models/joblib_tmp/` on disk, not RAM-backed `/dev/shm`.
 - **Never:** it never reads the test split, and it uploads nothing without `--push`.
@@ -351,9 +351,9 @@ This used 923 training pairs (1,846 pages) and 394 validation pairs, with 5 fold
 
 The validation set has only 394 benign pages, so a 1% FPR is 3 pages and recall moves in coarse steps.
 
-**Edges of the grid:** both the Logistic Regression and the SVM did best at the largest `C` in the grid (100 and 10), so a wider `C` grid could help. Add values under `search:` in `training/configs/tuning.yaml` to try more.
+Both models reached the edge of the original grid at LR `C=100` and SVM `C=10`. The hidden HTML experiment below reports the wider search.
 
-## Planning the full run (27,500 training pairs, about 30× the dev data)
+## Planning the full run with the original grid (27,500 training pairs, about 30× the dev data)
 
 **Memory:**
 - Counts of the full training set's HTML character n-grams would take about 5.5 GB.
@@ -372,3 +372,49 @@ python -m training.tune --config training/configs/tuning.yaml --data auto --top-
 - **These are extrapolations from dev, not measurements.** The per-step timings in the log and in `summary.json` show early whether they hold.
 
 Regenerate the local P2-09 evidence tables and fact sheet with `python -m training.factsheet --experiments training/results/experiments.csv --out training/results/writeup` (see `--help` for the optional aggregate manifest).
+
+## Hidden HTML features
+
+The original classical matrix still has 24 configurations and two keyword baselines. The optional `extras` in `training/configs/classical.yaml` add HTML-only Logistic Regression runs. Use `training.train --extras` to fit them or pass their names to `training.tune --configs` for grouped CV.
+
+- `htmlbase` reproduces the prior tuned character-HTML model. `htmlwide` allows higher values of `C` while holding the raw character block at 50,000 columns and `min_df=5`.
+- `htmlstruct` adds 45 count, presence and text-volume features. Counts are log-scaled and scaled within the fold. Signals include inline hiding styles, hidden and accessibility attributes, comments, text-bearing attributes, typed scripts and JSON-LD.
+- `htmlhidden` adds word TF-IDF over comments, hidden descendants, text-bearing attributes and non-executable typed script content.
+- `htmlcombined` also adds a separate word TF-IDF vocabulary for visible text extracted from the same HTML. Each text stream uses word 1–2 grams, `min_df=2` and at most 50,000 features.
+
+The recovering lxml parser processes markup locally. Visibility uses inline CSS and HTML attributes as heuristics. Each fitted pipeline accepts raw HTML strings through `load_detector`. Install the pinned `lxml` dependency in the environment that loads a model with parsed features.
+
+```sh
+# Reproduce the five-fold ablation using the local file-0 cache.
+HF_HUB_OFFLINE=1 python -m training.tune --data dev --n-jobs 4 --top-ngrams 0 \
+  --configs logreg-htmlbase-html-none,logreg-htmlwide-html-none,logreg-htmlstruct-html-none,logreg-htmlhidden-html-none,logreg-htmlcombined-html-none
+```
+
+The file-0 run used 1,846 train and 788 validation pages. Five folds grouped pairs and linked templates by title and benign task. The raw character selection, structural scales and both word vocabularies were fitted within each training fold. CV average precision selected `C`, and each refit used the shared 1%-FPR threshold policy on validation. The 394 benign validation pages allowed at most three false positives. Latency is the p95 of 200 single-page scores sampled with seed 42. Fit time includes feature fitting and the classifier refit.
+
+The synthetic fixture also completed all five configurations end to end. The private sample split was unavailable in the local cache. File-0 metrics are development evidence.
+
+| LR feature ablation | Selected C | Recall @ ≤1% FPR | PR-AUC | ROC-AUC | Fit (s) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Tuned char-HTML baseline | 100 | 62.18% | 0.9498 | 0.9407 | 19.77 | 90.33 |
+| Wider C search | 100 | 62.18% | 0.9498 | 0.9407 | 22.37 | 93.73 |
+| + Structural counts | 100 | **63.71%** | 0.9527 | 0.9435 | 27.66 | 96.63 |
+| + Hidden-text TF-IDF | 100 | 51.78% | 0.9417 | 0.9319 | 26.80 | 96.66 |
+| + Visible-text TF-IDF | 100 | 45.43% | 0.9472 | 0.9379 | 31.56 | 101.27 |
+
+Structural counts detected 251 of 394 injected pages, six more than the tuned baseline. Both had three false positives (0.76% FPR). The lexical blocks lowered recall at this operating point. LR chose `C=100` throughout. For char-HTML LR, CV PR-AUC was 0.9611, 0.9586 and 0.9561 at `C=100, 300, 1000` respectively.
+
+The supplementary char-HTML SVM runs kept the same 50,000-column and `min_df=5` settings. CV favored `C=30` by 0.00013 PR-AUC, but recall fell from 63.45% at `C=10` to 61.17% at `C=30`. The five fold fits summed to 82.7 s at `C=10`, 195.7 s at `C=30` and 519.6 s at `C=100`. The wide grid adds 50% more trial points per LR or SVM configuration, and high-C SVM points were individually more expensive.
+
+The `dev0-` experiment rows carry the fit commit hash. The companion files contain validation IDs, scores and labels, plus CV settings and timings. [Experiment rows](results/experiments.csv), [validation predictions and CV timings](results/html_ablation/).
+
+### Full-data CPU budget
+
+On an Apple M1 Pro, extracting the structural block took 6.8 s for 1,846 training pages, about **271 pages/s or 3.7 ms per page**. Its 45 columns add at most 364 bytes per page in the float32 CSR matrix with 32-bit indices. The preselection character counts averaged about 103 KiB per page and would occupy about 5.8 GB at 55,000 pages. Character matrices, fold copies and worker memory drive the RAM budget.
+
+Allow about **15–25 minutes and a 32 GB runner** for one full structural LR fit at 27,500 training pairs with four workers. This is an extrapolation from file 0. Use a subset such as `--cv-max-pairs 8000` if retuning, so the five fold matrices fit in RAM. The refit still trains on the full training split.
+
+```sh
+HF_HUB_OFFLINE=1 .venv/bin/python -m training.train --config training/configs/classical.yaml \
+  --data data/processed --extras --only logreg-htmlstruct-html-none --n-jobs 4
+```

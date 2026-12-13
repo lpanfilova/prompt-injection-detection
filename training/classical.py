@@ -41,7 +41,7 @@ from sklearn.feature_extraction.text import HashingVectorizer, TfidfTransformer,
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold
 from sklearn.naive_bayes import MultinomialNB
-from sklearn.pipeline import Pipeline
+from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.svm import LinearSVC
 
 from training.metrics import compute_metrics, threshold_at_fpr
@@ -218,6 +218,8 @@ class RunConfig:
             raise ValueError(f"view must be markdown or html, got {config['view']!r}")
         feature_params = {} if model == "keyword" else {
             **DEFAULT_FEATURES.get(features, {}), **(config.get("feature_params") or {})}
+        if feature_params.get("vectorizer") == "html" and config["view"] != "html":
+            raise ValueError("HTML content features require the raw html view")
         model_params = {**DEFAULT_MODELS[model], **(config.get("model_params") or {})}
         return cls(model, features, config["view"], config.get("augmentation", "none"),
                    feature_params, model_params, int(config.get("seed", SEED)))
@@ -244,6 +246,7 @@ def build_vectorizer(params: dict[str, Any], n_jobs: int = 1):
     ``vectorizer: tfidf`` gives a ``TfidfVectorizer`` (keeps a vocabulary, so the
     n-grams can be named); ``hashing`` gives :class:`ParallelHashingVectorizer`
     followed by a ``TfidfTransformer``. Both use ``sublinear_tf=True`` and L2.
+    ``html`` joins a raw-text feature block with parsed HTML features.
     """
     kind = params.get("vectorizer", "tfidf")
     ngrams = tuple(params.get("ngram_range", (1, 2)))
@@ -254,14 +257,28 @@ def build_vectorizer(params: dict[str, Any], n_jobs: int = 1):
             max_features=params.get("max_features"), sublinear_tf=True, norm="l2", dtype=np.float32,
         )
     if kind == "hashing":
-        return Pipeline([
-            ("hash", ParallelHashingVectorizer(
-                analyzer=params.get("analyzer", "char_wb"), ngram_range=ngrams,
-                n_features=int(params.get("n_features", 2**20)), n_jobs=n_jobs,
-            )),
-            ("idf", TfidfTransformer(sublinear_tf=True, norm="l2")),
+        steps = [("hash", ParallelHashingVectorizer(
+            analyzer=params.get("analyzer", "char_wb"), ngram_range=ngrams,
+            n_features=int(params.get("n_features", 2**20)), n_jobs=n_jobs,
+        ))]
+        if params.get("selection") == "column_selector":
+            from training.feature_selection import ColumnSelector
+
+            steps.append(("select", ColumnSelector(
+                min_df=params.get("min_df", 2), max_features=params.get("max_features"),
+            )))
+        steps.append(("idf", TfidfTransformer(sublinear_tf=True, norm="l2")))
+        return Pipeline(steps)
+    if kind == "html":
+        from training.html_features import build_html_content
+
+        raw = {**params["raw"], **{key: params[key] for key in ("min_df", "max_features", "selection")
+                                  if key in params}}
+        return FeatureUnion([
+            ("raw", build_vectorizer(raw, n_jobs=n_jobs)),
+            ("content", build_html_content(params.get("content", {}))),
         ])
-    raise ValueError(f"Unknown vectorizer {kind!r}; expected tfidf or hashing")
+    raise ValueError(f"Unknown vectorizer {kind!r}; expected tfidf, hashing or html")
 
 
 def build_classifier(config: RunConfig, groups: np.ndarray | None = None, labels=None, n_jobs: int = 1):
@@ -432,11 +449,9 @@ def train_one(
 def for_inference(pipeline):
     """Return a copy of a fitted pipeline set to one process (what the app and evaluation use)."""
     pipeline = copy.deepcopy(pipeline)
-    for _, step in pipeline.named_steps.items():
-        if isinstance(step, Pipeline):
-            for _, inner in step.named_steps.items():
-                if isinstance(inner, ParallelHashingVectorizer):
-                    inner.n_jobs = 1
+    for step in pipeline.get_params(deep=True).values():
+        if isinstance(step, ParallelHashingVectorizer):
+            step.n_jobs = 1
     return pipeline
 
 
@@ -465,12 +480,9 @@ def top_ngrams(pipeline, k: int = 50, sample_texts=None, max_sample: int = 300) 
     weights = np.asarray(classifier.coef_).ravel()
     order = np.argsort(weights)
     picks = {"injection": order[::-1][:k], "benign": order[:k]}
-    if isinstance(vectorizer, TfidfVectorizer):
-        vocabulary = vectorizer.get_feature_names_out()
-        names = {int(i): str(vocabulary[i]) for idx in picks.values() for i in idx}
-    else:
-        names = _name_hashed(vectorizer.named_steps["hash"], {int(i) for idx in picks.values() for i in idx},
-                             list(sample_texts if sample_texts is not None else [])[:max_sample])
+    columns = {int(i) for indexes in picks.values() for i in indexes}
+    texts = list(sample_texts if sample_texts is not None else [])[:max_sample]
+    names = _feature_names(vectorizer, columns, len(weights), texts)
     rows = []
     for direction, indexes in picks.items():
         for rank, index in enumerate(indexes, start=1):
@@ -480,8 +492,31 @@ def top_ngrams(pipeline, k: int = 50, sample_texts=None, max_sample: int = 300) 
     return pd.DataFrame(rows)
 
 
+def _feature_names(vectorizer, columns: set[int], width: int, texts: list[str]) -> dict[int, str]:
+    """Resolve selected coefficient columns in a fitted text or HTML feature block."""
+    if isinstance(vectorizer, FeatureUnion):
+        blocks = dict(vectorizer.transformer_list)
+        content = blocks["content"].named_steps["vectorize"].get_feature_names_out()
+        raw_width = width - len(content)
+        raw_columns = {column for column in columns if column < raw_width}
+        return {
+            **_feature_names(blocks["raw"], raw_columns, raw_width, texts),
+            **{column: str(content[column - raw_width]) for column in columns if column >= raw_width},
+        }
+    if isinstance(vectorizer, TfidfVectorizer):
+        vocabulary = vectorizer.get_feature_names_out()
+        return {column: str(vocabulary[column]) for column in columns}
+    steps = vectorizer.named_steps
+    buckets = {column: int(steps["select"].columns_[column]) if "select" in steps else column
+               for column in columns}
+    names = _name_hashed(steps["hash"], set(buckets.values()), texts)
+    return {column: names.get(bucket, f"<hash {bucket}>") for column, bucket in buckets.items()}
+
+
 def _name_hashed(hasher: ParallelHashingVectorizer, wanted: set[int], texts: list[str]) -> dict[int, str]:
     """Map hash buckets back to the n-grams (from ``texts``) that fall into them."""
+    if not wanted:
+        return {}
     analyze = hasher.hashing_vectorizer().build_analyzer()
     feature_hasher = FeatureHasher(n_features=hasher.n_features, input_type="string", alternate_sign=False)
     found: dict[int, list[str]] = {}

@@ -44,9 +44,8 @@ import numpy as np
 from scipy import sparse
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
-from sklearn.pipeline import Pipeline
 
-from training.classical import ParallelHashingVectorizer
+from training.classical import ParallelHashingVectorizer, build_vectorizer
 
 
 class ColumnSelector(TransformerMixin, BaseEstimator):
@@ -103,6 +102,9 @@ def count_vectorizer(feature_params: dict[str, Any], min_df: int = 1, n_jobs: in
         A ``CountVectorizer`` (vocabulary) or :class:`ParallelHashingVectorizer` (hashing).
     """
     kind = feature_params.get("vectorizer", "tfidf")
+    if kind == "html":
+        feature_params = feature_params["raw"]
+        kind = feature_params.get("vectorizer", "tfidf")
     ngrams = tuple(feature_params.get("ngram_range", (1, 2)))
     analyzer = feature_params.get("analyzer", "word")
     if kind == "tfidf":
@@ -129,7 +131,7 @@ def count_matrix(feature_params: dict[str, Any], texts, min_df: int = 1, n_jobs:
 
 
 def fold_matrices(counts: sparse.csr_matrix, train_index, held_out_index, *, min_df: int,
-                  max_features: int | None) -> tuple[sparse.csr_matrix, sparse.csr_matrix]:
+                  max_features: int | None, html=None) -> tuple[sparse.csr_matrix, sparse.csr_matrix]:
     """Fit column selection and IDF on the fold's training rows; transform both parts.
 
     Args:
@@ -138,6 +140,7 @@ def fold_matrices(counts: sparse.csr_matrix, train_index, held_out_index, *, min
         held_out_index: rows the fold scores.
         min_df: the trial's ``min_df``.
         max_features: the trial's ``max_features``.
+        html: optional pair of a content transformer and stateless parsed pages.
 
     Returns:
         ``(x_train, x_held_out)``: TF-IDF matrices (``sublinear_tf``, L2) whose
@@ -148,6 +151,10 @@ def fold_matrices(counts: sparse.csr_matrix, train_index, held_out_index, *, min
     idf = TfidfTransformer(sublinear_tf=True, norm="l2")
     x_train = idf.fit_transform(selector.transform(train_counts))
     x_held_out = idf.transform(selector.transform(counts[held_out_index]))
+    if html is not None:
+        content, pages = html
+        x_train = sparse.hstack([x_train, content.fit_transform([pages[i] for i in train_index])], format="csr")
+        x_held_out = sparse.hstack([x_held_out, content.transform([pages[i] for i in held_out_index])], format="csr")
     return sparse.csr_matrix(x_train, dtype=np.float32), sparse.csr_matrix(x_held_out, dtype=np.float32)
 
 
@@ -166,12 +173,8 @@ def build_tuned_vectorizer(feature_params: dict[str, Any], *, min_df: int, max_f
     if kind == "tfidf":
         return TfidfVectorizer(analyzer=analyzer, ngram_range=ngrams, min_df=min_df,
                                max_features=max_features, sublinear_tf=True, norm="l2", dtype=np.float32)
-    if kind == "hashing":
-        return Pipeline([
-            ("hash", ParallelHashingVectorizer(analyzer=analyzer, ngram_range=ngrams,
-                                               n_features=int(feature_params.get("n_features", 2**20)),
-                                               n_jobs=n_jobs)),
-            ("select", ColumnSelector(min_df=min_df, max_features=max_features)),
-            ("idf", TfidfTransformer(sublinear_tf=True, norm="l2")),
-        ])
-    raise ValueError(f"Unknown vectorizer {kind!r}; expected tfidf or hashing")
+    if kind in {"hashing", "html"}:
+        return build_vectorizer({
+            **feature_params, "selection": "column_selector", "min_df": min_df, "max_features": max_features,
+        }, n_jobs=n_jobs)
+    raise ValueError(f"Unknown vectorizer {kind!r}; expected tfidf, hashing or html")

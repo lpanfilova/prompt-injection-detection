@@ -109,10 +109,10 @@ def test_column_selector_max_features_keeps_most_frequent():
 
 
 def test_expand_trials_full_grid_and_random_subset():
-    """The PLAN grid gives 16 trials per configuration; max_trials samples a stable subset."""
+    """The wider LR grid gives 24 trials; max_trials samples a stable subset."""
     full = tune.expand_trials(["logreg-char-html-none"], tune.DEFAULT_SEARCH)
-    assert len(full) == 16 and len({t.trial_id("v1") for t in full}) == 16
-    assert {t.value for t in full} == {0.1, 1, 10, 100}
+    assert len(full) == 24 and len({t.trial_id("v1") for t in full}) == 24
+    assert {t.value for t in full} == {0.1, 1, 10, 100, 300, 1000}
     some = tune.expand_trials(["nb-word-markdown-none"], tune.DEFAULT_SEARCH, max_trials=5)
     again = tune.expand_trials(["nb-word-markdown-none"], tune.DEFAULT_SEARCH, max_trials=5)
     assert len(some) == 5 and some == again
@@ -243,3 +243,17 @@ def test_cv_max_pairs_subsamples_cv_but_refits_on_everything(tmp_path):
     assert trial["run_id"].startswith("fixture-cv12-tune-") and trial["n_train"] == 24
     assert refit["run_id"] == "fixture-tuned-nb-word-markdown-none" and refit["n_train"] > 24
     assert json.loads(refit["params_json"])["source_trial"] == trial["run_id"]
+
+
+def test_existing_refit_is_replaced_for_new_cv_winner(tmp_path):
+    """Extending a search can replace the saved model when its selected trial changes."""
+    search = {"logreg": [1], "max_features": [0], "min_df": [1]}
+    path = write_tuning_config(tmp_path, search=search)
+    args = ["--config", str(path), "--configs", "logreg-char-html-none", "--top-ngrams", "0",
+            "--no-tensorboard"]
+    first = tune.main(args)["rows"][-1]
+    assert json.loads(first["params_json"])["model_params"]["C"] == 1
+    write_tuning_config(tmp_path, search={**search, "logreg": [10]})
+    second = tune.main(args)["rows"][-1]
+    assert second["run_id"] == first["run_id"]
+    assert json.loads(second["params_json"])["model_params"]["C"] == 10

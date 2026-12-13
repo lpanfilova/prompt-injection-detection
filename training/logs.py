@@ -71,7 +71,8 @@ def write_predictions(
 ) -> Path:
     """Write ``predictions.csv`` with the PLAN section 6.4 columns.
 
-    ``prediction`` is ``score >= threshold``. ``n_chars`` is taken from
+    ``prediction`` is ``score >= threshold``. Scores retain round-trip precision.
+    ``n_chars`` is taken from
     ``texts`` when given (the text itself is not written). Optional columns
     that are not supplied are left empty, except ``truncated``, which defaults
     to ``False`` because classical models read the full page.
@@ -89,13 +90,13 @@ def write_predictions(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
-        writer = csv.writer(handle)
+        writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(PREDICTION_COLUMNS)
         for row in zip(entry_ids, pair_ids, labels, scores, latencies_ms, n_chars, n_tokens, truncated):
             entry, pair, label, score, latency, chars, tokens, cut = row
             writer.writerow([
                 run_id, entry, "" if pair is None else pair, split, int(label),
-                f"{float(score):.8g}", int(float(score) >= threshold),
+                repr(float(score)), int(float(score) >= threshold),
                 "" if latency is None else f"{float(latency):.4f}",
                 "" if chars is None else chars, "" if tokens is None else tokens, bool(cut),
             ])

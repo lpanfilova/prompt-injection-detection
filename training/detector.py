@@ -14,7 +14,7 @@ Usage::
 The implementation is chosen from ``model_card.json``'s ``family``:
 
 * ``"sklearn"``: ``model.joblib`` is a complete scikit-learn pipeline that takes
-  raw text, so nothing but scikit-learn is needed (the app can stay torch-free).
+  raw text. The parsed HTML features also use lxml.
 * ``"qwen-head"``: ``head.pt`` plus ``qwen.json``; the frozen Qwen model is
   loaded at the pinned revision on first use. torch and transformers are only
   imported for this family.

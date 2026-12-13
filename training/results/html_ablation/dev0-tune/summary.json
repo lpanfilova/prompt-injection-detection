@@ -1,0 +1,583 @@
+{
+  "runs": [
+    {
+      "finished_at": "2026-12-13T01:45:47+00:00",
+      "tag": "dev0",
+      "data": "BrowseSafe++ file 0 (members-train-0000.text.parquet)",
+      "configs": [
+        "logreg-htmlbase-html-none",
+        "logreg-htmlwide-html-none",
+        "logreg-htmlstruct-html-none",
+        "logreg-htmlhidden-html-none",
+        "logreg-htmlcombined-html-none"
+      ],
+      "n_trials": 13,
+      "folds": 5,
+      "n_jobs": 4,
+      "search": {
+        "logreg": [
+          0.1,
+          1,
+          10,
+          100,
+          300,
+          1000
+        ],
+        "svm": [
+          0.01,
+          0.1,
+          1,
+          10,
+          30,
+          100
+        ],
+        "nb": [
+          0.01,
+          0.1,
+          0.5,
+          1
+        ],
+        "max_features": [
+          50000,
+          200000
+        ],
+        "min_df": [
+          2,
+          5
+        ]
+      },
+      "grouping": "pair_id + title/benign_task",
+      "n_train": 1846,
+      "n_val": 788,
+      "load_seconds": 0.59,
+      "git_sha": "ab778552ddf496dc0c570779c317fc9ce497fba3",
+      "extras_search": {
+        "htmlbase": {
+          "logreg": [
+            100
+          ],
+          "svm": [
+            10
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        },
+        "htmlwide": {
+          "logreg": [
+            100,
+            300,
+            1000
+          ],
+          "svm": [
+            10,
+            30,
+            100
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        },
+        "htmlstruct": {
+          "logreg": [
+            100,
+            300,
+            1000
+          ],
+          "svm": [
+            10,
+            30,
+            100
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        },
+        "htmlhidden": {
+          "logreg": [
+            100,
+            300,
+            1000
+          ],
+          "svm": [
+            10,
+            30,
+            100
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        },
+        "htmlcombined": {
+          "logreg": [
+            100,
+            300,
+            1000
+          ],
+          "svm": [
+            10,
+            30,
+            100
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        }
+      },
+      "cv": {
+        "counts": {
+          "htmlbase-html-none": {
+            "seconds": 22.18,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 0.0
+          },
+          "htmlwide-html-none": {
+            "seconds": 0.0,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 0.0
+          },
+          "htmlstruct-html-none": {
+            "seconds": 0.0,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 6.804
+          },
+          "htmlhidden-html-none": {
+            "seconds": 0.0,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 8.887
+          },
+          "htmlcombined-html-none": {
+            "seconds": 0.0,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 5.874
+          }
+        },
+        "folds": {
+          "htmlbase-html-none-mf50000-md5": {
+            "seconds": 2.13,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "htmlwide-html-none-mf50000-md5": {
+            "seconds": 2.24,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "htmlstruct-html-none-mf50000-md5": {
+            "seconds": 3.16,
+            "columns": [
+              50045,
+              50045,
+              50045,
+              50045,
+              50045
+            ]
+          },
+          "htmlhidden-html-none-mf50000-md5": {
+            "seconds": 3.23,
+            "columns": [
+              75964,
+              77242,
+              77951,
+              79355,
+              77565
+            ]
+          },
+          "htmlcombined-html-none-mf50000-md5": {
+            "seconds": 29.68,
+            "columns": [
+              125964,
+              127242,
+              127951,
+              129355,
+              127565
+            ]
+          }
+        },
+        "trials": {
+          "dev0-tune-logreg-htmlbase-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              1.614,
+              2.053,
+              1.966,
+              1.67,
+              1.601
+            ],
+            "feature_share_seconds": 24.317
+          },
+          "dev0-tune-logreg-htmlwide-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              1.738,
+              2.882,
+              2.925,
+              2.821,
+              3.161
+            ],
+            "feature_share_seconds": 0.747
+          },
+          "dev0-tune-logreg-htmlwide-html-none-mf50k-md5-C300": {
+            "fold_seconds": [
+              1.553,
+              1.912,
+              2.187,
+              2.097,
+              2.606
+            ],
+            "feature_share_seconds": 0.747
+          },
+          "dev0-tune-logreg-htmlwide-html-none-mf50k-md5-C1000": {
+            "fold_seconds": [
+              2.072,
+              1.427,
+              1.08,
+              1.234,
+              1.341
+            ],
+            "feature_share_seconds": 0.747
+          },
+          "dev0-tune-logreg-htmlstruct-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              1.836,
+              2.897,
+              2.465,
+              2.805,
+              1.567
+            ],
+            "feature_share_seconds": 3.322
+          },
+          "dev0-tune-logreg-htmlstruct-html-none-mf50k-md5-C300": {
+            "fold_seconds": [
+              2.02,
+              1.106,
+              1.884,
+              2.318,
+              1.922
+            ],
+            "feature_share_seconds": 3.322
+          },
+          "dev0-tune-logreg-htmlstruct-html-none-mf50k-md5-C1000": {
+            "fold_seconds": [
+              1.449,
+              1.087,
+              1.369,
+              1.085,
+              1.067
+            ],
+            "feature_share_seconds": 3.322
+          },
+          "dev0-tune-logreg-htmlhidden-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              1.731,
+              2.417,
+              1.607,
+              2.112,
+              1.39
+            ],
+            "feature_share_seconds": 4.04
+          },
+          "dev0-tune-logreg-htmlhidden-html-none-mf50k-md5-C300": {
+            "fold_seconds": [
+              0.955,
+              2.026,
+              1.75,
+              1.629,
+              1.32
+            ],
+            "feature_share_seconds": 4.04
+          },
+          "dev0-tune-logreg-htmlhidden-html-none-mf50k-md5-C1000": {
+            "fold_seconds": [
+              0.976,
+              2.127,
+              0.945,
+              1.171,
+              1.007
+            ],
+            "feature_share_seconds": 4.04
+          },
+          "dev0-tune-logreg-htmlcombined-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              2.26,
+              2.11,
+              2.456,
+              2.168,
+              2.696
+            ],
+            "feature_share_seconds": 11.853
+          },
+          "dev0-tune-logreg-htmlcombined-html-none-mf50k-md5-C300": {
+            "fold_seconds": [
+              0.852,
+              1.309,
+              0.912,
+              2.022,
+              2.424
+            ],
+            "feature_share_seconds": 11.853
+          },
+          "dev0-tune-logreg-htmlcombined-html-none-mf50k-md5-C1000": {
+            "fold_seconds": [
+              2.416,
+              1.749,
+              0.878,
+              2.163,
+              2.511
+            ],
+            "feature_share_seconds": 11.853
+          }
+        },
+        "cv_wall_seconds": 124.98
+      },
+      "refit_seconds": {
+        "dev0-tuned-logreg-htmlbase-html-none": 35.29,
+        "dev0-tuned-logreg-htmlwide-html-none": 39.14,
+        "dev0-tuned-logreg-htmlstruct-html-none": 45.86,
+        "dev0-tuned-logreg-htmlhidden-html-none": 56.4,
+        "dev0-tuned-logreg-htmlcombined-html-none": 51.13
+      },
+      "total_seconds": 353.51,
+      "peak_rss_mb": {
+        "self": 2511.875,
+        "children": 6.09375
+      }
+    },
+    {
+      "finished_at": "2026-12-13T01:53:17+00:00",
+      "tag": "dev0",
+      "data": "BrowseSafe++ file 0 (members-train-0000.text.parquet)",
+      "configs": [
+        "svm-htmlbase-html-none",
+        "svm-htmlwide-html-none"
+      ],
+      "n_trials": 4,
+      "folds": 5,
+      "n_jobs": 4,
+      "search": {
+        "logreg": [
+          0.1,
+          1,
+          10,
+          100,
+          300,
+          1000
+        ],
+        "svm": [
+          0.01,
+          0.1,
+          1,
+          10,
+          30,
+          100
+        ],
+        "nb": [
+          0.01,
+          0.1,
+          0.5,
+          1
+        ],
+        "max_features": [
+          50000,
+          200000
+        ],
+        "min_df": [
+          2,
+          5
+        ]
+      },
+      "grouping": "pair_id + title/benign_task",
+      "n_train": 1846,
+      "n_val": 788,
+      "load_seconds": 0.27,
+      "git_sha": "ab778552ddf496dc0c570779c317fc9ce497fba3",
+      "extras_search": {
+        "htmlbase": {
+          "logreg": [
+            100
+          ],
+          "svm": [
+            10
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        },
+        "htmlwide": {
+          "logreg": [
+            100,
+            300,
+            1000
+          ],
+          "svm": [
+            10,
+            30,
+            100
+          ],
+          "max_features": [
+            50000
+          ],
+          "min_df": [
+            5
+          ]
+        }
+      },
+      "cv": {
+        "counts": {
+          "htmlbase-html-none": {
+            "seconds": 18.82,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 0.0
+          },
+          "htmlwide-html-none": {
+            "seconds": 0.0,
+            "shape": [
+              1846,
+              1048576
+            ],
+            "nnz": 24231325,
+            "pages": 1846,
+            "groups": 909,
+            "html_extract_seconds": 0.0
+          }
+        },
+        "folds": {
+          "htmlbase-html-none-mf50000-md5": {
+            "seconds": 2.15,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          },
+          "htmlwide-html-none-mf50000-md5": {
+            "seconds": 2.27,
+            "columns": [
+              50000,
+              50000,
+              50000,
+              50000,
+              50000
+            ]
+          }
+        },
+        "trials": {
+          "dev0-tune-svm-htmlbase-html-none-mf50k-md5-C10": {
+            "fold_seconds": [
+              16.288,
+              16.342,
+              15.749,
+              16.352,
+              15.149
+            ],
+            "feature_share_seconds": 20.97
+          },
+          "dev0-tune-svm-htmlwide-html-none-mf50k-md5-C10": {
+            "fold_seconds": [
+              16.498,
+              16.705,
+              16.35,
+              16.555,
+              16.63
+            ],
+            "feature_share_seconds": 0.757
+          },
+          "dev0-tune-svm-htmlwide-html-none-mf50k-md5-C30": {
+            "fold_seconds": [
+              38.78,
+              39.879,
+              40.293,
+              39.246,
+              37.484
+            ],
+            "feature_share_seconds": 0.757
+          },
+          "dev0-tune-svm-htmlwide-html-none-mf50k-md5-C100": {
+            "fold_seconds": [
+              107.78,
+              102.082,
+              110.475,
+              103.383,
+              95.861
+            ],
+            "feature_share_seconds": 0.757
+          }
+        },
+        "cv_wall_seconds": 311.75
+      },
+      "refit_seconds": {
+        "dev0-tuned-svm-htmlbase-html-none": 57.1,
+        "dev0-tuned-svm-htmlwide-html-none": 55.8
+      },
+      "total_seconds": 425.01,
+      "peak_rss_mb": {
+        "self": 2096.21875,
+        "children": 937.078125
+      }
+    }
+  ]
+}

@@ -84,14 +84,14 @@ def load_config(path: str | Path) -> dict[str, Any]:
     ``top_ngrams``, ``paths`` (``experiments``, ``results``, ``models``,
     ``runs``), ``grid`` (``models``, ``features``, ``views``,
     ``augmentation``), ``baselines`` (``keyword``: list of views),
-    ``features`` and ``models`` (settings per name).
+    ``features`` and ``models`` (settings per name), and opt-in ``extras``.
 
     Raises:
-        ValueError: if the config has no grid and no baselines, or an unknown key.
+        ValueError: if the config offers no runs, or contains an unknown key.
     """
     config = yaml.safe_load(Path(path).read_text()) or {}
     known = {"seed", "n_jobs", "data", "max_pairs", "max_val_pairs", "latency_sample", "top_ngrams",
-             "paths", "grid", "baselines", "features", "models", "family"}
+             "paths", "grid", "baselines", "features", "models", "family", "extras"}
     unknown = set(config) - known
     if unknown:
         raise ValueError(f"Unknown config keys: {sorted(unknown)}")
@@ -111,8 +111,9 @@ def load_config(path: str | Path) -> dict[str, Any]:
     config.setdefault("baselines", {})
     config.setdefault("features", {})
     config.setdefault("models", {})
-    if not config["grid"] and not config["baselines"]:
-        raise ValueError("The config needs a grid or baselines")
+    config.setdefault("extras", [])
+    if not (config["grid"] or config["baselines"] or config["extras"]):
+        raise ValueError("The config needs a grid, baselines or extras")
     return config
 
 
@@ -138,6 +139,19 @@ def expand_grid(config: dict[str, Any]) -> list[RunConfig]:
                 "feature_params": config["features"].get(features), "model_params": config["models"].get(model),
                 "seed": seed,
             }))
+    return runs
+
+
+def expand_extras(config: dict[str, Any]) -> list[RunConfig]:
+    """List opt-in configurations with their per-run model overrides."""
+    runs = []
+    for extra in config.get("extras", []):
+        model, features = extra["model"], extra["features"]
+        runs.append(RunConfig.from_dict({
+            **extra, "seed": config["seed"],
+            "feature_params": config["features"].get(features),
+            "model_params": {**config["models"].get(model, {}), **extra.get("model_params", {})},
+        }))
     return runs
 
 
@@ -200,7 +214,7 @@ def log_tensorboard(run_dir: Path, run_id: str, config: RunConfig, result: Train
     metrics = {f"hparam/{key}": float(row[key]) for key in
                ("val_recall_at_1fpr", "val_pr_auc", "val_roc_auc", "val_f1", "val_fpr", "fit_seconds")
                if row.get(key) not in (None, "")}
-    domains = {"model": ["keyword", "logreg", "nb", "svm"], "features": ["rules", "word", "char"],
+    domains = {"model": ["keyword", "logreg", "nb", "svm"],
                "view": ["markdown", "html"], "augmentation": ["none", "augmented"]}
     experiment, start, end = hparams(hparam_values, metrics, domains)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -263,7 +277,7 @@ def run_one(config: RunConfig, split: SplitData, settings: dict[str, Any], featu
     if settings.get("tensorboard", True):
         log_tensorboard(paths["runs"] / run_id, run_id, config, result,
                         split.val["label"].to_numpy(), row)
-    info = {"run_id": run_id, "timings": result.timings, "fit_seconds": result.fit_seconds,
+    info = {"run_id": run_id, "git_sha": row["git_sha"], "timings": result.timings, "fit_seconds": result.fit_seconds,
             "n_features": result.n_features, "peak_rss_mb": peak_rss_mb(), "data": split.source}
     (results_dir / "run_info.json").write_text(json.dumps(info, indent=2) + "\n")
     if force:
@@ -273,7 +287,7 @@ def run_one(config: RunConfig, split: SplitData, settings: dict[str, Any], featu
 
 
 def run_grid(settings: dict[str, Any], split: SplitData, force: bool = False,
-             only: str | None = None) -> list[dict[str, Any]]:
+             only: str | None = None, extras: bool = False) -> list[dict[str, Any]]:
     """Run every configuration that has not finished yet, sharing features between models.
 
     Args:
@@ -281,13 +295,14 @@ def run_grid(settings: dict[str, Any], split: SplitData, force: bool = False,
         split: the data.
         force: rerun configurations that already have a row.
         only: run only configurations whose run id contains this text.
+        extras: run the opt-in configurations instead of the comparison grid.
 
     Returns:
         The new ``experiments.csv`` rows.
     """
     done = finished_run_ids(settings["paths"]["experiments"])
     rows: list[dict[str, Any]] = []
-    runs = expand_grid(settings)
+    runs = expand_extras(settings) if extras else expand_grid(settings)
     skipped_aug = [r for r in runs if r.augmentation == "augmented" and split.train_augmented is None]
     if skipped_aug:
         log(f"SKIP {len(skipped_aug)} augmented configurations: train_augmented.parquet does not exist yet "
@@ -366,6 +381,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--n-jobs", type=int, help="worker processes (default from config)")
     parser.add_argument("--only", help="run only configurations whose run id contains this text, "
                         "such as 'logreg' or 'markdown-none'")
+    parser.add_argument("--extras", action="store_true", help="run the optional extras block instead of the grid")
     parser.add_argument("--force", action="store_true", help="rerun configurations that already have a row")
     parser.add_argument("--no-tensorboard", action="store_true", help="skip TensorBoard logging")
     parser.add_argument("--experiments", type=Path, help="experiments.csv path (default from config)")
@@ -398,11 +414,11 @@ def main(argv: list[str] | None = None) -> list[dict[str, Any]]:
     split = load_splits(settings["data"], settings["max_pairs"], settings["max_val_pairs"], settings["seed"])
     log(describe(split))
     if args.list:
-        for config in expand_grid(settings):
+        for config in (expand_extras(settings) if args.extras else expand_grid(settings)):
             log(config.run_id(split.tag))
         return []
     start = perf_counter()
-    rows = run_grid(settings, split, force=args.force, only=args.only)
+    rows = run_grid(settings, split, force=args.force, only=args.only, extras=args.extras)
     log(f"Finished {len(rows)} configurations in {perf_counter() - start:.0f}s; "
         f"peak RSS {peak_rss_mb()} MB; results in {settings['paths']['experiments']}")
     if args.push:

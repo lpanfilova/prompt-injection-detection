@@ -68,7 +68,6 @@ from sklearn.model_selection import GroupKFold
 from training.classical import (
     FeatureMatrices,
     RunConfig,
-    _name_hashed,
     _positive_scores,
     build_classifier,
     for_inference,
@@ -80,7 +79,7 @@ from training.detector import save_sklearn_model
 from training.feature_selection import build_tuned_vectorizer, count_matrix, fold_matrices
 from training.logs import append_experiment, write_predictions
 from training.metrics import THRESHOLD_POLICY
-from training.model_card import git_sha
+from training.model_card import CARD_FILE, git_sha, read_model_card
 from training.select_best import rank
 
 DEFAULT_CONFIG = REPO_ROOT / "training" / "configs" / "tuning.yaml"
@@ -93,13 +92,13 @@ MODEL_PARAMETER = {"logreg": "C", "svm": "C", "nb": "alpha"}
 """The classifier parameter searched for each model."""
 
 DEFAULT_SEARCH: dict[str, list] = {
-    "logreg": [0.1, 1, 10, 100],
-    "svm": [0.01, 0.1, 1, 10],
+    "logreg": [0.1, 1, 10, 100, 300, 1000],
+    "svm": [0.01, 0.1, 1, 10, 30, 100],
     "nb": [0.01, 0.1, 0.5, 1],
     "max_features": [50_000, 200_000],
     "min_df": [2, 5],
 }
-"""The PLAN 7.1 search grid."""
+"""The PLAN 7.1 search grid with wider C ranges for LR and SVM."""
 
 GROUP_COLUMNS = ("group_id", "split_group", "group", "title", "benign_task")
 """Split-file columns that tie pairs together for grouping (never model inputs)."""
@@ -119,18 +118,18 @@ def load_tuning_config(path: str | Path) -> dict[str, Any]:
     Keys: ``base_config`` (the comparison config whose ``features``/``models``
     settings are reused), ``seed``, ``n_jobs``, ``data``, ``max_pairs``,
     ``folds``, ``top_k``, ``max_trials``, ``latency_sample``, ``top_ngrams``,
-    ``configs`` (optional fixed list), ``search`` and ``paths``
+    ``configs`` (optional fixed list), ``search``, opt-in ``extras`` search overrides, and ``paths``
     (``experiments``, ``results``, ``models``, ``runs``, ``top_ngrams``).
 
     Raises:
         ValueError: on an unknown key or an unknown model in ``search``.
     """
-    from training.train import load_config
+    from training.train import expand_extras, load_config
 
     config = yaml.safe_load(Path(path).read_text()) or {}
     known = {"base_config", "family", "seed", "n_jobs", "data", "max_pairs", "cv_max_pairs", "folds", "top_k",
              "max_trials",
-             "latency_sample", "top_ngrams", "configs", "search", "paths"}
+             "latency_sample", "top_ngrams", "configs", "search", "paths", "extras"}
     unknown = set(config) - known
     if unknown:
         raise ValueError(f"Unknown tuning config keys: {sorted(unknown)}")
@@ -148,6 +147,8 @@ def load_tuning_config(path: str | Path) -> dict[str, Any]:
     settings["search"] = search
     settings["features"] = base["features"]
     settings["models"] = base["models"]
+    settings["extra_configs"] = {run.run_id(): run for run in expand_extras(base)}
+    settings["extras"] = config.get("extras") or {}
     paths = {"experiments": "training/results/experiments.csv", "results": "training/results/tuning",
              "models": "training/artifacts/models/tuning", "runs": "training/runs",
              "top_ngrams": "training/results"}
@@ -166,7 +167,7 @@ class Trial:
 
     Attributes:
         model: ``logreg``, ``nb`` or ``svm``.
-        features: ``word`` or ``char`` (a name in the config's ``features``).
+        features: a name in the config's ``features``, such as ``char`` or ``htmlstruct``.
         view: ``markdown`` or ``html``.
         augmentation: ``none`` or ``augmented``.
         max_features: columns kept (``None`` keeps all).
@@ -254,7 +255,7 @@ def comparison_tag(tag: str) -> str:
     return re.sub(r"(-(?:mp|vp)\d+)+$", "", tag)
 
 
-def top_configs(experiments_path: Path, tag: str, k: int) -> list[str]:
+def top_configs(experiments_path: Path, tag: str, k: int, *, exclude=()) -> list[str]:
     """Return the ``k`` best comparison configurations of ``tag`` (PLAN 7.4 order).
 
     Raises:
@@ -265,6 +266,7 @@ def top_configs(experiments_path: Path, tag: str, k: int) -> list[str]:
     if not experiments_path.is_file():
         raise SystemExit(f"{experiments_path} does not exist; run training.train first or pass --configs")
     rows = comparison_rows(read_experiments(experiments_path), tag)
+    rows = rows[~rows["run_id"].isin(f"{tag}-{name}" for name in exclude)]
     if rows.empty:
         raise SystemExit(f"No comparison rows for data tag {tag!r} in {experiments_path}; run "
                          f"`python -m training.train --data ...` first, or pass --configs")
@@ -273,7 +275,7 @@ def top_configs(experiments_path: Path, tag: str, k: int) -> list[str]:
 
 
 def expand_trials(config_names: list[str], search: dict[str, list], max_trials: int = 0,
-                  seed: int = 42) -> list[Trial]:
+                  seed: int = 42, *, extras: dict[str, dict] | None = None) -> list[Trial]:
     """List every trial of every configuration, in run order.
 
     Trials sharing count matrices are adjacent. With ``max_trials`` > 0, each
@@ -283,10 +285,12 @@ def expand_trials(config_names: list[str], search: dict[str, list], max_trials: 
     trials: list[Trial] = []
     for name in config_names:
         model, features, view, augmentation = parse_config_name(name)
+        grid_search = {**search, **(extras or {}).get(features, {})}
         param = MODEL_PARAMETER[model]
         grid = [Trial(model, features, view, augmentation, None if mf in (None, 0) else int(mf), int(md),
                       param, float(value))
-                for mf, md, value in itertools.product(search["max_features"], search["min_df"], search[model])]
+                for mf, md, value in itertools.product(
+                    grid_search["max_features"], grid_search["min_df"], grid_search[model])]
         if max_trials and max_trials < len(grid):
             rng = np.random.default_rng(seed)
             chosen = sorted(rng.choice(len(grid), size=max_trials, replace=False))
@@ -412,6 +416,12 @@ def _fit_fold(trial: Trial, model_params: dict[str, Any], seed: int, fold: int, 
             "seconds": seconds}
 
 
+def trial_model_params(trial: Trial, settings: dict[str, Any]) -> dict[str, Any]:
+    """Return the model defaults and overrides for this tuning candidate."""
+    extra = settings.get("extra_configs", {}).get(trial.config_name)
+    return extra.model_params if extra is not None else settings["models"].get(trial.model, {})
+
+
 def log_trial_tensorboard(run_dir: Path, trial: Trial, cv_pr_auc: float, fold_scores: list[float],
                           fit_seconds: float) -> bool:
     """Write one trial's HParams (and per-fold PR-AUC) for TensorBoard's HParams view.
@@ -429,7 +439,7 @@ def log_trial_tensorboard(run_dir: Path, trial: Trial, cv_pr_auc: float, fold_sc
               "min_df": trial.min_df, trial.param: trial.value}
     metrics = {"hparam/cv_pr_auc": cv_pr_auc, "hparam/cv_pr_auc_std": float(np.std(fold_scores)),
                "hparam/fit_seconds": fit_seconds}
-    domains = {"model": list(CLASSICAL_MODELS), "features": ["word", "char"], "view": ["markdown", "html"],
+    domains = {"model": list(CLASSICAL_MODELS), "view": ["markdown", "html"],
                "augmentation": ["none", "augmented"]}
     experiment, start, end = hparams(values, metrics, domains)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -448,7 +458,7 @@ def trial_row(trial: Trial, tag: str, split: SplitData, settings: dict[str, Any]
     """Build the ``experiments.csv`` row of a finished trial (validation columns stay empty)."""
     params = {
         "stage": "cv", "config": trial.config_name, "trial": asdict(trial), "seed": settings["seed"],
-        "model_params": {**settings["models"].get(trial.model, {}), trial.param: trial.value},
+        "model_params": {**trial_model_params(trial, settings), trial.param: trial.value},
         "feature_params": {**settings["features"].get(trial.features, {}), "min_df": trial.min_df,
                            "max_features": trial.max_features, "selection": "per-fold"},
         "folds": len(fold_scores), "fold_pr_auc": [round(s, 6) for s in fold_scores],
@@ -497,7 +507,8 @@ def run_cv(settings: dict[str, Any], split: SplitData, trials: list[Trial], link
     timings: dict[str, Any] = {"counts": {}, "folds": {}, "trials": {}}
     rows: list[dict[str, Any]] = []
     start_all = perf_counter()
-    min_df_floor = max(1, min(int(v) for v in settings["search"]["min_df"]))
+    min_df_floor = max(1, min((trial.min_df for trial in todo), default=1))
+    counts, previous_key = None, None
     for count_key, count_group in itertools.groupby(todo, key=lambda t: t.count_key):
         count_group = list(count_group)
         features, view, augmentation = count_key
@@ -508,22 +519,37 @@ def run_cv(settings: dict[str, Any], split: SplitData, trials: list[Trial], link
         labels = train_df["label"].to_numpy().astype(int)
         groups = cv_groups(train_df, links)
         folds = make_folds(groups, settings["folds"])
+        params = settings["features"][features]
+        texts = train_df[view].tolist()
+        raw_params = params["raw"] if params.get("vectorizer") == "html" else params
+        raw_key = (repr(sorted(raw_params.items())), view, augmentation)
         start = perf_counter()
-        counts = count_matrix(settings["features"][features], train_df[view].tolist(), min_df=min_df_floor,
-                              n_jobs=settings["n_jobs"])
+        if raw_key != previous_key:
+            counts = None
+            counts = count_matrix(raw_params, texts, min_df=min_df_floor, n_jobs=settings["n_jobs"])
+            previous_key = raw_key
         count_seconds = perf_counter() - start
+        html = None
+        start = perf_counter()
+        if params.get("vectorizer") == "html":
+            from training.html_features import build_html_content
+
+            steps = build_html_content(params.get("content", {})).named_steps
+            html = steps["vectorize"], steps["parse"].transform(texts)
+        extract_seconds = perf_counter() - start
         key_name = "-".join(count_key)
         timings["counts"][key_name] = {"seconds": round(count_seconds, 2), "shape": list(counts.shape),
                                        "nnz": int(counts.nnz), "pages": len(train_df),
-                                       "groups": int(len(np.unique(groups)))}
+                                       "groups": int(len(np.unique(groups))),
+                                       "html_extract_seconds": round(extract_seconds, 3)}
         log(f"counts {key_name}: {counts.shape[0]} pages x {counts.shape[1]} columns, nnz={counts.nnz:,} "
             f"in {count_seconds:.1f}s; {len(np.unique(groups))} groups")
-        per_count_share = count_seconds / max(len(count_group), 1)
+        per_count_share = (count_seconds + extract_seconds) / len(count_group)
         for feature_key, feature_group in itertools.groupby(count_group, key=lambda t: t.feature_key):
             feature_group = list(feature_group)
             start = perf_counter()
             matrices = [fold_matrices(counts, train_index, held_index, min_df=feature_key[4],
-                                      max_features=feature_key[3]) for train_index, held_index in folds]
+                                      max_features=feature_key[3], html=html) for train_index, held_index in folds]
             fold_seconds = perf_counter() - start
             feature_name = f"{key_name}-mf{feature_key[3] or 'all'}-md{feature_key[4]}"
             timings["folds"][feature_name] = {"seconds": round(fold_seconds, 2),
@@ -532,7 +558,7 @@ def run_cv(settings: dict[str, Any], split: SplitData, trials: list[Trial], link
                 f"{len(feature_group)} trials x {len(folds)} folds")
             share = per_count_share + fold_seconds / max(len(feature_group), 1)
             tasks = (
-                delayed(_fit_fold)(trial, settings["models"].get(trial.model, {}), seed, fold,
+                delayed(_fit_fold)(trial, trial_model_params(trial, settings), seed, fold,
                                    matrices[fold][0], labels[train_index], groups[train_index],
                                    matrices[fold][1], labels[held_index])
                 for trial in feature_group for fold, (train_index, held_index) in enumerate(folds)
@@ -561,7 +587,6 @@ def run_cv(settings: dict[str, Any], split: SplitData, trials: list[Trial], link
                 log(f"    {row['run_id']}: cv PR-AUC={row['cv_pr_auc']:.4f} "
                     f"(+/-{np.std(scores):.4f}) fits={row['fit_seconds']:.1f}s")
             del matrices
-        del counts
     timings["cv_wall_seconds"] = round(perf_counter() - start_all, 2)
     return rows, timings
 
@@ -595,10 +620,10 @@ def tuned_run_config(trial: Trial, settings: dict[str, Any]) -> RunConfig:
     """The :class:`RunConfig` of a trial, with its tuned feature and model settings."""
     feature_params = {**settings["features"].get(trial.features, {}), "min_df": trial.min_df,
                       "max_features": trial.max_features}
-    if feature_params.get("vectorizer") == "hashing":
+    if feature_params.get("vectorizer") in {"hashing", "html"}:
         feature_params["selection"] = "column_selector"
     return RunConfig(trial.model, trial.features, trial.view, trial.augmentation, feature_params,
-                     {**settings["models"].get(trial.model, {}), trial.param: trial.value}, settings["seed"])
+                     {**trial_model_params(trial, settings), trial.param: trial.value}, settings["seed"])
 
 
 def fit_tuned(config: RunConfig, train_df: pd.DataFrame, val_df: pd.DataFrame, n_jobs: int = 1):
@@ -617,28 +642,6 @@ def fit_tuned(config: RunConfig, train_df: pd.DataFrame, val_df: pd.DataFrame, n
     x_val = vectorizer.transform(val_df[config.view].tolist())
     features = FeatureMatrices(vectorizer, x_train, x_val, fit_seconds, perf_counter() - start)
     return train_one(config, train_df, val_df, features=features, n_jobs=n_jobs)
-
-
-def tuned_top_ngrams(pipeline, k: int, sample_texts: list[str]) -> pd.DataFrame:
-    """Top-weighted n-grams of a tuned Logistic Regression pipeline (both feature types).
-
-    For hashed features, each weight's column is mapped back through the
-    :class:`~training.feature_selection.ColumnSelector` to its hash bucket and
-    named from ``sample_texts``.
-    """
-    features = pipeline.named_steps["features"]
-    if not hasattr(features, "named_steps") or "select" not in features.named_steps:
-        return top_ngrams(pipeline, k=k, sample_texts=sample_texts)
-    weights = np.asarray(pipeline.named_steps["classifier"].coef_).ravel()
-    buckets = features.named_steps["select"].columns_
-    order = np.argsort(weights)
-    picks = {"injection": order[::-1][:k], "benign": order[:k]}
-    wanted = {int(buckets[i]) for idx in picks.values() for i in idx}
-    names = _name_hashed(features.named_steps["hash"], wanted, sample_texts[:300])
-    rows = [{"direction": direction, "rank": rank_, "ngram": names.get(int(buckets[i]), f"<hash {int(buckets[i])}>"),
-             "weight": float(weights[i])}
-            for direction, indexes in picks.items() for rank_, i in enumerate(indexes, start=1)]
-    return pd.DataFrame(rows)
 
 
 def write_top_ngrams(path: Path, run_id: str, table: pd.DataFrame) -> Path:
@@ -692,7 +695,10 @@ def refit_best(settings: dict[str, Any], split: SplitData, trials: list[Trial], 
     cv_tag = trial_tag(tag, settings["cv_max_pairs"])
     for name, (trial, cv_score) in best_trials(paths["experiments"], trials, cv_tag).items():
         run_id = f"{tag}-tuned-{name}"
-        if run_id in done and (paths["models"] / run_id / "model.joblib").is_file():
+        source_trial = trial.trial_id(cv_tag)
+        model_dir = paths["models"] / run_id
+        if (run_id in done and (model_dir / "model.joblib").is_file() and (model_dir / CARD_FILE).is_file()
+                and read_model_card(model_dir)["params"].get("source_trial") == source_trial):
             log(f"refit {run_id}: already done")
             continue
         train_df = split.train_augmented if trial.augmentation == "augmented" else split.train
@@ -711,11 +717,11 @@ def refit_best(settings: dict[str, Any], split: SplitData, trials: list[Trial], 
             scores=result.val_scores, threshold=result.threshold, texts=val_texts,
             pair_ids=split.val["pair_id"].tolist(), latencies_ms=latency_column,
         )
-        extra = {"source_trial": trial.trial_id(cv_tag), "folds": settings["folds"],
+        extra = {"source_trial": source_trial, "folds": settings["folds"],
                  "cv_max_pairs": settings["cv_max_pairs"]}
         row = refit_row(run_id, config, result, split, train_df, cv_score, latencies, extra)
         save_sklearn_model(
-            paths["models"] / run_id, pipeline, name=run_id, view=config.view, threshold=result.threshold,
+            model_dir, pipeline, name=run_id, view=config.view, threshold=result.threshold,
             threshold_policy=THRESHOLD_POLICY, train_manifest_sha=split.manifest_sha,
             val_metrics={**result.val_metrics, "p50_ms": row["p50_ms"], "p95_ms": row["p95_ms"]},
             params=json.loads(row["params_json"]),
@@ -727,7 +733,7 @@ def refit_best(settings: dict[str, Any], split: SplitData, trials: list[Trial], 
         append_experiment(paths["experiments"], row)
         rows.append(row)
         seconds[run_id] = round(perf_counter() - start, 2)
-        log(f"refit {run_id} ({trial.trial_id(cv_tag)}): recall@1%FPR={row['val_recall_at_1fpr']:.4f} "
+        log(f"refit {run_id} ({source_trial}): recall@1%FPR={row['val_recall_at_1fpr']:.4f} "
             f"PR-AUC={row['val_pr_auc']:.4f} cv={cv_score:.4f} fit={row['fit_seconds']:.1f}s "
             f"p95={row['p95_ms']}ms total={seconds[run_id]:.1f}s")
     return rows, seconds
@@ -755,7 +761,7 @@ def save_best_logreg_ngrams(settings: dict[str, Any], split: SplitData, k: int) 
             continue
         pipeline = joblib.load(folder / "model.joblib")
         view = json.loads((folder / "model_card.json").read_text())["view"]
-        table = tuned_top_ngrams(pipeline, k, split.train[view].tolist())
+        table = top_ngrams(pipeline, k=k, sample_texts=split.train[view].tolist())
         path = write_top_ngrams(settings["paths"]["top_ngrams"] / f"top_ngrams_{run_id}.json", run_id, table)
         log(f"top n-grams of {run_id} -> {path} (git-ignored; review before sharing)")
         return path
@@ -861,7 +867,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         "tag without its -mp/-vp suffix, such as v1 or dev0)")
     parser.add_argument("--folds", type=int, help="GroupKFold folds (default 5)")
     parser.add_argument("--max-trials", type=int, help="random subset of grid points per configuration "
-                        "(seed 42; 0 = the full grid of 16)")
+                        "(seed 42; 0 = all trials in the configured grid)")
     parser.add_argument("--max-pairs", type=int, help="cap the training pairs for CV and refit (0 = all)")
     parser.add_argument("--cv-max-pairs", type=int, help="cross-validate on this many random training pairs "
                         "(seed 42) to save time and memory; the refit still uses every pair (0 = all)")
@@ -899,10 +905,11 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                        ("top_ngrams", args.top_ngrams)):
         if value is not None:
             settings[key] = value
-    if args.max_features:
-        settings["search"]["max_features"] = _int_list(args.max_features)
-    if args.min_df:
-        settings["search"]["min_df"] = _int_list(args.min_df)
+    for key, value in (("max_features", args.max_features), ("min_df", args.min_df)):
+        if value:
+            settings["search"][key] = _int_list(value)
+            settings["extras"] = {name: {**search, key: settings["search"][key]}
+                                  for name, search in settings["extras"].items()}
     if args.experiments:
         settings["paths"]["experiments"] = args.experiments
     tensorboard = not args.no_tensorboard
@@ -917,9 +924,10 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         names = list(settings["configs"])
     else:
         names = top_configs(settings["paths"]["experiments"], args.source_tag or comparison_tag(split.tag),
-                            settings["top_k"])
+                            settings["top_k"], exclude=settings["extra_configs"])
     names = ["-".join(parse_config_name(n)) for n in names]
-    trials = expand_trials(names, settings["search"], settings["max_trials"], settings["seed"])
+    trials = expand_trials(names, settings["search"], settings["max_trials"], settings["seed"],
+                           extras=settings["extras"])
     log(f"Configurations: {names}")
     if args.list:
         for trial in trials:
@@ -935,6 +943,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
                                "search": settings["search"], "grouping": settings["grouping"],
                                "n_train": len(split.train), "n_val": len(split.val),
                                "load_seconds": round(load_seconds, 2), "git_sha": git_sha()}
+    if any(trial.features in settings["extras"] for trial in trials):
+        summary["extras_search"] = {trial.features: settings["extras"][trial.features] for trial in trials
+                                    if trial.features in settings["extras"]}
     rows: list[dict[str, Any]] = []
     if args.stage in ("all", "cv"):
         cv_rows, timings = run_cv(settings, split, trials, links, force=args.force, tensorboard=tensorboard)
