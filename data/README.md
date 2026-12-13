@@ -22,6 +22,11 @@ uv run --python 3.12 --with-requirements data/requirements.txt \
 
 ## Real development sample
 
+Published release: [private sample files](https://huggingface.co/datasets/sjsu-prompt-injection-detection/pid-data/tree/ae2a7f85b7d3e15fdb90a2d27ecaf2860c3569e6/splits/sample).
+`SAMPLE_RELEASE.json` records the immutable Hub revision, code commit, counts and
+hashes verified by downloading the published files. This release has 800/100/100
+train/validation/test pairs, with balanced labels in each split.
+
 Authenticate with `hf auth login` using an account approved for BrowseSafe++.
 The token needs gated-data read access and write permission on the destination
 organization for uploads. The existing destination must be private.
