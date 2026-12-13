@@ -12,6 +12,7 @@ __pycache__/
 !/input/experiment_results.example.csv
 /output/*
 !/output/.gitkeep
+/results/
 
 # Data, models, and runtime files from ad hoc runs
 *.parquet

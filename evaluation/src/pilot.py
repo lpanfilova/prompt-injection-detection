@@ -9,16 +9,15 @@ import pandas as pd
 from .artifacts import SYNTHETIC, check_input_source, read_json
 from .data_loader import DataAudit, TEXT_COLUMNS, is_text, read_table, require_columns
 from .metrics import binary_metrics, operating_metrics
-from .model_loader import ModelSpec, Prediction, artifact_id_for, parse_spec, read_detector_spec
+from .model_loader import ModelSpec, Prediction, artifact_id_for, detector_spec, parse_spec
 
 PILOT_RUNS = {
-    "A_keyword": ("A", "keywords", "rule_count"),
-    "A_tfidf_logistic": ("A", "word_tfidf", "predict_proba"),
-    "B_qwen_zero_shot": ("B", "qwen_answer_tokens", "token_probability"),
-    "C_qwen_frozen_head": ("C", "qwen_final_token", "predict_proba"),
+    "A_keyword": ("A", "keywords", "rule_count", "keyword"),
+    "A_tfidf_logistic": ("A", "word_tfidf", "predict_proba", "logreg"),
+    "B_qwen_zero_shot": ("B", "qwen_answer_tokens", "token_probability", "qwen"),
+    "C_qwen_frozen_head": ("C", "qwen_final_token", "predict_proba", "qwen"),
 }
 RESULT_FILES = ("config.json", "metrics.csv", "predictions.csv")
-VALIDATION_FILES = ("model_card.json", "predictions.csv")
 GROUPS_UNAVAILABLE = "The recorded predictions contain no domain or attack-category metadata."
 
 
@@ -29,6 +28,7 @@ class PilotResults:
     specs: list
     predictions: dict
     audit: DataAudit
+    metrics: dict
 
 
 def numbers(column, *, optional=False):
@@ -36,7 +36,7 @@ def numbers(column, *, optional=False):
     values = pd.to_numeric(column, errors="coerce").to_numpy(dtype=float)
     missing = column.eq("").to_numpy() if optional else np.zeros(len(column), dtype=bool)
     if not np.isfinite(values[~missing]).all():
-        raise ValueError(f"Pilot {column.name!r} must contain finite numbers.")
+        raise ValueError(f"Recorded {column.name!r} must contain finite numbers.")
     return values
 
 
@@ -72,7 +72,7 @@ def load_summaries(directory, config, *, allow_synthetic=False):
     path = directory / "metrics.csv"
     frame = read_table(path, allow_synthetic=allow_synthetic)
     require_columns(frame, ("run", "rows", "threshold"), path)
-    expected = {name for name, (key, _, _) in PILOT_RUNS.items() if key in config["runs"]}
+    expected = {name for name, (key, _, _, _) in PILOT_RUNS.items() if key in config["runs"]}
     if set(frame["run"]) != expected or frame["run"].duplicated().any():
         raise ValueError("Pilot metrics must contain exactly one row per configured run.")
     frame["threshold"] = numbers(frame["threshold"])
@@ -92,6 +92,7 @@ def read_pilot_model(directory):
     return parse_spec({
         "model_name": "A_tfidf_logistic", "model_path": "tfidf_logistic.joblib",
         "input_column": config["view"], "feature_type": "word_tfidf", "augmentation": "original",
+        "model_family": "logreg",
         "score_method": "predict_proba", "threshold": float(summaries.at["A_tfidf_logistic", "threshold"]),
         "hyperparameters": {"max_chars": config["max_chars"]},
     }, directory), config
@@ -132,7 +133,7 @@ def read_pilot_results(directory, *, allow_synthetic=False):
             or (paired is False and frame["pair_id"].notna().any())):
         raise ValueError("Pilot pair IDs disagree with config.paired or lack one page per class.")
 
-    predictions = {}
+    predictions, metrics = {}, {}
     specs = []
     for name, summary in summaries.iterrows():
         run = rows.loc[rows["run"].eq(name)].set_index("entry_id")
@@ -142,7 +143,7 @@ def read_pilot_results(directory, *, allow_synthetic=False):
         metadata = ("label", "pair_id", "original_chars", "used_chars", "char_truncated")
         if any(run[field].tolist() != first[field].tolist() for field in metadata):
             raise ValueError(f"Pilot run {name} disagrees on page labels, pairs, or character counts.")
-        _, feature, method = PILOT_RUNS[name]
+        _, feature, method, family = PILOT_RUNS[name]
         threshold = float(summary["threshold"])
         score = numbers(run["score"])
         if method == "rule_count":
@@ -184,8 +185,9 @@ def read_pilot_results(directory, *, allow_synthetic=False):
             if reported != "" and not isclose(float(reported), stats[key] or 0, abs_tol=1e-9):
                 raise ValueError(f"Pilot run {name} has an inconsistent {key} in metrics.csv.")
         specs.append(ModelSpec(name, artifact_id_for(name), None, config["view"], feature, "original", method,
-                               threshold, {"max_chars": config["max_chars"]}, None, None))
+                               threshold, {"max_chars": config["max_chars"]}, None, None, model_family=family))
         predictions[name] = prediction
+        metrics[name] = stats
 
     positives = int(frame["label"].sum())
     audit = DataAudit(
@@ -194,20 +196,39 @@ def read_pilot_results(directory, *, allow_synthetic=False):
         [{"splits": ["train", "pilot"], "unique_overlaps": {"entry_id": 0}, "has_overlap": False}],
         ["The pilot audit checked recorded entry IDs. Independent pair and content overlap checks require source pages."],
     )
-    return PilotResults(config, frame, specs, predictions, audit)
+    return PilotResults(config, frame, specs, predictions, audit, metrics)
 
 
-def read_recorded_validation(directory):
-    """Read the newer training.logs validation export and reconcile its model card."""
-    card = read_json(directory / "model_card.json")
-    spec = replace(read_detector_spec(directory), model_path=None)
-    if card["family"] == "sklearn" and spec.hyperparameters.get("model") == "LogisticRegression":
-        spec = replace(spec, score_method="predict_proba")
-    path = directory / "predictions.csv"
-    rows = read_table(path)
+def validation_files(directory):
+    """Find the saved model card or the Laya baseline's recorded run metadata."""
+    card = directory / "model_card.json"
+    run_info = directory / "run_info.json"
+    return (run_info if not card.is_file() and run_info.is_file() else card, directory / "predictions.csv")
+
+
+def read_recorded_validation(directory, *, allow_synthetic=False):
+    """Reconcile the trainer's validation predictions with its saved model or Laya run metadata."""
+    metadata_path, path = validation_files(directory)
+    card = read_json(metadata_path)
+    if metadata_path.name == "run_info.json":
+        # Laya has a standalone scoring command and writes no model card.
+        if not isinstance(card, dict) or not isinstance(card.get("model"), dict) or not isinstance(card.get("metrics"), dict):
+            raise ValueError("Recorded Laya results require run_info.json with model and metrics objects.")
+        model_info = card["model"]
+        if not str(model_info.get("model_id", "")).endswith("/sentinel-laya-multilingual"):
+            raise ValueError("Recorded validation requires a model card or Laya run_info.json.")
+        card = {
+            "name": card.get("run_id"), "view": model_info.get("view") or str(card.get("run_id")).rsplit("-", 1)[-1],
+            "family": "laya", "threshold": card["metrics"].get("threshold"), "val_metrics": card["metrics"],
+            "threshold_policy": card.get("threshold_policy"), "data_source": card.get("data_source"),
+            "params": {**model_info, "train_data": card.get("data")},
+        }
+    spec = replace(detector_spec(card, metadata_path, allow_synthetic=allow_synthetic), model_path=None)
+    rows = read_table(path, allow_synthetic=allow_synthetic)
     require_columns(rows, ("run_id", "entry_id", "pair_id", "split", "label", "score", "prediction",
                            "latency_ms", "n_chars", "n_tokens", "truncated"), path)
-    if rows.empty or set(rows["split"]) != {"val"} or set(rows["run_id"]) != {card["name"]}:
+    run_ids = {card["name"], spec.hyperparameters.get("run_id", card["name"])}
+    if rows.empty or set(rows["split"]) != {"val"} or rows["run_id"].nunique() != 1 or not set(rows["run_id"]) <= run_ids:
         raise ValueError("The export must contain validation rows for the model named in model_card.json.")
     ids = rows["entry_id"].str.strip()
     if ids.eq("").any() or ids.duplicated().any():
@@ -219,7 +240,7 @@ def read_recorded_validation(directory):
     if np.any((scores < 0) | (scores > 1)):
         raise ValueError("Recorded detector scores must be in [0, 1].")
     differs = predicted != (scores >= spec.threshold)
-    # training.logs rounds scores to eight significant digits after assigning the prediction.
+    # Earlier training.logs exports rounded scores after assigning the prediction.
     if not np.isclose(scores[differs], spec.threshold, rtol=6e-8, atol=0).all():
         raise ValueError("Recorded predictions disagree with the model-card cutoff beyond CSV rounding.")
     frame = pd.DataFrame({
@@ -233,16 +254,14 @@ def read_recorded_validation(directory):
         if np.any(values[present] < 0) or (key != "latency_ms" and np.any(values[present] % 1 != 0)):
             raise ValueError(f"Recorded validation {key} contains invalid values.")
         if present.any():
-            if key == "latency_ms" and not present.all():
-                raise ValueError("Recorded latency must be present on every page or omitted.")
             details[key] = values
     flags = rows["truncated"].str.lower()
     if not flags.isin(("", "true", "false")).all():
         raise ValueError("Recorded validation truncation flags are invalid.")
     details["truncated"] = flags.map({"true": True, "false": False}).to_numpy()
     latency = details.get("latency_ms")
-    prediction = Prediction(predicted.astype("int8"), scores,
-                            float(latency.sum() / 1000) if latency is not None else None, details)
+    total_latency = float(latency.sum() / 1000) if latency is not None and np.isfinite(latency).all() else None
+    prediction = Prediction(predicted.astype("int8"), scores, total_latency, details)
     stats = binary_metrics(actual, predicted, scores)
     stats.update(operating_metrics(frame, prediction, stats, threshold_policy=spec.threshold_policy))
     summary = card.get("val_metrics", {})
@@ -252,7 +271,8 @@ def read_recorded_validation(directory):
         "pr_auc": "pr_auc", "roc_auc": "roc_auc", "p50_ms": "p50_latency_ms", "p95_ms": "p95_latency_ms",
     }.items():
         if summary.get(expected) is not None and (
-            stats[field] is None or not isclose(float(summary[expected]), stats[field], abs_tol=5e-5)
+            stats[field] is None or not isclose(float(summary[expected]), stats[field],
+                                               abs_tol=0.00055 if expected in ("p50_ms", "p95_ms") else 5e-5)
         ):
             raise ValueError(f"Recorded validation disagrees with the card's {expected}.")
     audit = DataAudit(
@@ -263,4 +283,4 @@ def read_recorded_validation(directory):
     config = {"dataset": spec.hyperparameters.get("train_data", "Recorded model-card dataset"),
               "view": spec.input_column, "source_splits": ["train", "val"], "seed": spec.hyperparameters.get("seed"),
               "model_card": card}
-    return PilotResults(config, frame, [spec], {spec.model_name: prediction}, audit)
+    return PilotResults(config, frame, [spec], {spec.model_name: prediction}, audit, {spec.model_name: stats})

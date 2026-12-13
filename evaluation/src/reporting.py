@@ -5,7 +5,6 @@ import re
 
 from .error_analysis import CONFIDENCE_CUTOFF
 from .experiments import COMPARISONS
-from .model_loader import PROBABILITY_METHODS
 from .robustness import EXPOSURES
 
 
@@ -19,16 +18,24 @@ def md_text(value):
 
 
 def run_banner(run):
+    """Describe the dataset scope and the provenance of its predictions."""
     lines = []
-    if run["data_source"] == "synthetic":
+    if run["dataset_scope"] == "demo":
         lines.append("> **Synthetic demo.** The input pages, models, and validation trials are fixtures.")
+    if run["dataset_scope"] == "fixture":
+        lines.append("> **Synthetic fixture validation.** Performance describes the marked engineering fixture.")
+    if run["dataset_scope"] == "sample":
+        lines.append("> **Development sample.** Performance describes Person 1's limited sample release.")
+    if run["dataset_scope"] == "full":
+        lines.append("> **Full release.** Evaluation used Person 1's full release splits.")
     if run["evaluation_split"] == "pilot":
         config = run["pilot_config"]
         lines.append(f"> **Recorded pilot.** {md_text(config['dataset'])} {config['view']} predictions "
                      f"from the source split {md_text(config['source_splits'][1])}.")
     if run["evaluation_split"] == "val" and run["prediction_source"] == "recorded":
         config = run["pilot_config"]
-        lines.append(f"> **Recorded validation.** {md_text(config['dataset'])} {config['view']} predictions.")
+        label = "Recorded placeholder validation" if run["dataset_scope"] == "placeholder-validation" else "Recorded validation"
+        lines.append(f"> **{label}.** {md_text(config['dataset'])} {config['view']} predictions.")
     elif run["evaluation_split"] == "val":
         lines.append("> **Validation.** This run scored the validation split.")
     if run["has_leakage"]:
@@ -37,6 +44,7 @@ def run_banner(run):
 
 
 def write_error_report(path, run, results, tables):
+    """Summarize the mistakes and cohort rates from the private error tables."""
     repeated = tables["repeated_errors"]
     summary = tables["error_summary"]
     lines = ["# Held-out error analysis", "", *run_banner(run), "",
@@ -78,7 +86,7 @@ def write_error_report(path, run, results, tables):
                 lines.append(f"| {md_text(row.group)} | {row.false_negatives} / {row.positives} | "
                              f"{percent(row.false_negative_rate)} |")
             lines.append("")
-        if result["score_method"] in PROBABILITY_METHODS and result["score_availability"]["missing_scores"] < result["n_samples"]:
+        if result["score_type"] == "probability" and result["score_availability"]["missing_scores"] < result["n_samples"]:
             high_confidence = int(tables["high_confidence_errors"]["model_name"].eq(name).sum())
             lines += [
                 f"{high_confidence} errors met the probability cutoff of at least {CONFIDENCE_CUTOFF:.0%} "
@@ -91,6 +99,7 @@ def write_error_report(path, run, results, tables):
 
 
 def write_summary(path, run, results, data, generalization, experiment, charts):
+    """Summarize provenance, frozen metrics, cohorts, and chart availability."""
     lines = ["# Evaluation summary", "", *run_banner(run), "",
              f"Run `{run['run_id']}` evaluated {len(results)} models on the same "
              f"{run['n_evaluated']} examples.", "",
@@ -128,16 +137,19 @@ def write_summary(path, run, results, data, generalization, experiment, charts):
             reasons = " ".join(row["score_availability"]["reasons"])
             lines.append(f"- {md_text(row['model_name'])} ranking metrics are unavailable. {reasons}")
     lines += [
-        "", "| Model | Recall at validation's 1% FPR cutoff | Recall with observed FPR ≤ 1% | PR-AUC | Pair accuracy | Pair ranking | P50 ms | P95 ms |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "", "| Model | Recall at validation's 1% FPR cutoff | Observed FPR | Meets 90% recall and ≤1% FPR | PR-AUC | Pair accuracy | Pair ranking | Timed pages | P50 ms | P95 ms |",
+        "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in results:
-        values = [percent(row[key]) for key in ("recall_at_1fpr", "recall_within_fpr_budget", "pr_auc",
-                                               "pair_accuracy", "pair_ranking")]
+        target = row["meets_team_target"]
+        values = [percent(row["recall_at_1fpr"]), percent(row["false_positive_rate"]),
+                  "—" if target is None else "Yes" if target else "No"]
+        values.extend(percent(row[key]) for key in ("pr_auc", "pair_accuracy", "pair_ranking"))
+        values.append(str(row["n_timed_pages"]))
         values += ["—" if row[key] is None else f"{row[key]:.2f}" for key in ("p50_latency_ms", "p95_latency_ms")]
         lines.append(f"| {md_text(row['model_name'])} | " + " | ".join(values) + " |")
-    lines += ["", "Read recall at the validation cutoff with the observed FPR above. "
-              "The observed-budget column is populated only when the evaluated FPR is at most 1%.", ""]
+    lines += ["", "The target assessment uses the observed recall and FPR at the validation-selected cutoff. "
+              "`metrics/latency_by_page_length.csv` contains timing coverage and percentiles by input length.", ""]
 
     lines += ["", "## Domains and attack categories", "",
               "Training exposure is model-specific. Validation exposure is recorded separately.", ""]
@@ -171,7 +183,8 @@ def write_summary(path, run, results, data, generalization, experiment, charts):
     if experiment["reason"]:
         lines += [md_text(experiment["reason"]), ""]
     else:
-        lines += [f"Analyzed {experiment['validation_rows']} validation rows and excluded "
+        lines += [f"Analyzed {experiment['validation_rows']} validation rows and {experiment['cv_trial_rows']} "
+                  "training cross-validation trials. Excluded "
                   f"{experiment['ignored_non_validation_rows']} rows from other splits.", "",
                   "| Model family | Validation protocol | Trials | Observed F1 range |",
                   "| --- | --- | ---: | ---: |"]

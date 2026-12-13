@@ -131,6 +131,7 @@ def build_demo(fixtures, seed):
         row = {
             "model_name": name, "model_path": str(path.relative_to(fixtures)), "input_column": column,
             "feature_type": feature, "augmentation": augmentation, "score_method": method,
+            "model_family": {"keywords": "keyword", "logistic": "logreg", "naive-bayes": "nb", "linear-svm": "svm"}[filename],
             "threshold": threshold, "hyperparameters": params,
         }
         if augmentation == "augmented":

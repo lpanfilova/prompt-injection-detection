@@ -26,20 +26,21 @@ Each model configuration specifies its raw text field and fixed decision rule. T
 | Path | Purpose |
 | --- | --- |
 | `evaluate.py`, `src/evaluate.py` | Command-line entry point and run orchestration |
-| `src/pilot.py` | Recorded A–C result validation and raw-text Run A model adapter |
+| `src/pilot.py` | Recorded A–C, model-card and Laya validation adapters, plus the fitted Run A adapter |
 | `src/data_loader.py`, `model_loader.py` | Split and manifest validation, leakage checks, and batched inference |
 | `src/metrics.py`, `error_analysis.py`, `robustness.py` | Overall metrics, mistake tables, and training exposure analysis |
-| `src/experiments.py`, `visualizations.py` | Matched validation comparisons and headless PNG rendering |
+| `plots.py`, `src/visualizations.py` | PLAN §6.4 chart API and shared headless rendering |
+| `src/experiments.py` | Matched validation comparisons and native training CV sweeps |
 | `src/reporting.py`, `tensorboard_logger.py`, `artifacts.py` | Markdown summaries, event files, and complete run publication |
 | `src/demo.py`, `tests/` | Synthetic fixtures and pytest coverage |
 | `input/`, `output/` | Local staging area with tracked templates, and generated artifacts |
 
 ## Install and run
 
-Run the commands from the repository root. The demo and test suite were exercised with Python 3.12. For a real run, use the Python and scikit-learn versions from Person 2's training environment.
+Run the commands from the repository root with Python 3.12. The requirements pin the numeric, model serialization, chart, and TensorBoard dependencies to the versions used for local verification.
 
 ```bash
-python3 -m venv evaluation/.venv
+python3.12 -m venv evaluation/.venv
 source evaluation/.venv/bin/activate
 python -m pip install -r evaluation/requirements.txt
 ```
@@ -50,53 +51,55 @@ NumPy, pandas, and PyArrow handle data and Parquet files. Scikit-learn and Jobli
 
 ```bash
 python -m pytest evaluation/tests -q
-python -m evaluation.evaluate --demo --seed 42 --batch-size 1
+python -m evaluation.evaluate --demo --out evaluation/results --seed 42 --batch-size 1
 ```
 
 The demo creates disjoint Parquet splits using domain categories such as `social_media`. It fits fixture-only TF-IDF pipelines and writes the team-format validation experiment table. The synthetic logistic regression uses a fitted clipping, TF-IDF, and classifier pipeline like Person 2's Run A. The fixture also includes a keyword baseline, Multinomial Naive Bayes, linear SVM, and deliberately imperfect synthetic predictions.
 
-Results go to `evaluation/output/demo/`. Inspect the generated inputs under `fixtures/` and the results under `reports/`. Metrics, reports, charts, and TensorBoard identify the run as synthetic. The generated files also carry source markers that travel with copies of the Parquet splits, Joblib models, manifest, inventory, and experiment CSV. Real mode rejects tagged synthetic required inputs and skips tagged synthetic experiment CSVs with a status message. A custom `--output-dir` changes the parent directory of `demo/`.
+These results go to `evaluation/results/demo/`. The default without `--out` is `evaluation/output/demo/`. Metrics, charts, and event files mark the run as synthetic. To exercise a trusted local detector on splits derived from Person 1's tiny fixture, supply marked train and validation Parquets and add `--fixture-data`. The evaluator requires a synthetic marker on both inputs and sets the run scope to `fixture`.
 
 ### Recorded BrowseSafe-Bench pilot
 
 Person 2 committed the same 200 public HTML pages' predictions for four runs. Run A includes a keyword rule count at threshold 1.0 and a clipped TF-IDF logistic pipeline at threshold 0.5. Run B scores the zero-shot Qwen answer tokens. Run C feeds frozen Qwen representations into a fitted logistic head. The committed configuration identifies the public dataset's `test` split as the pilot evaluation source. See [Person 2's training implementation](https://github.com/lpanfilova/prompt-injection-detection/tree/aa330e4/training).
 
 ```bash
-python -m evaluation.evaluate --pilot-results training/results/pilot
-```
-
-On a feature branch that has only evaluation code, fetch and stage the public results inside the ignored input directory.
-
-```bash
-git fetch origin main
-mkdir -p evaluation/input/person2
-git archive origin/main training | tar -x -C evaluation/input/person2
-python -m evaluation.evaluate --pilot-results evaluation/input/person2/training/results/pilot
+python -m evaluation.evaluate --pilot-results training/results/pilot --seed 42
 ```
 
 The evaluator checks unique IDs, equal page membership and labels across runs, disjoint recorded training IDs, and consistency with the original cutoffs and summary metrics. It uses the supplied scores and warmed batch-one timings. The output goes to `evaluation/output/pilot/` with `evaluation_split=pilot`. Pair, domain, and attack breakdowns require source metadata. Tuning and ablation charts require a separate validation experiment grid.
 
-### Recorded v0 validation
+To generate only the eight chart types from the recorded pilot, use the public DataFrame interface.
 
-The later `v0` fits balanced Logistic Regression over full-HTML word TF-IDF. Person 2 selected its threshold on a validation subset drawn from the public BrowseSafe-Bench training split. The committed directory has the model card and 2,208 validation predictions in the current `training.logs` schema. The fitted weights remain in Person 2's local model folder. [Detector and v0 implementation](https://github.com/lpanfilova/prompt-injection-detection/tree/ec91ab2/training) · [Artifact availability](https://github.com/lpanfilova/prompt-injection-detection/issues/16#issuecomment-7661942431)
+```python
+from evaluation.plots import adapt_pilot_predictions, generate_plots
 
-```bash
-python -m evaluation.evaluate --recorded-validation training/results/v0
+pages, models = adapt_pilot_predictions("training/results/pilot")
+generate_plots(pages, "evaluation/output/pilot-charts", model_info=models)
 ```
 
-On the evaluation-only feature branch, use `evaluation/input/person2/training/results/v0` after staging the training tree above. Results go to `evaluation/output/recorded-val/`. The evaluator retains the recorded binary decisions because the CSV writer rounds scores. It validates the decisions against the card cutoff within that precision and recomputes the validation metrics. The export supplies no independent training membership or source text for an overlap audit.
+The same `generate_plots` function accepts native predictions using `run_id`, `entry_id`, `split`, `label`, `score`, and `prediction`. It aligns runs by entry ID and requires a common label and split for each page. `model_info` can supply `model_family`, `threshold`, and an explicit `score_type`. Latency charts use recorded `n_chars` and `latency_ms`, and calibration uses declared probability scores. The individual `plot_*` functions use the same inputs and write 150 DPI PNGs under `charts/`.
+
+### Recorded v0 validation
+
+The later `v0` fits balanced Logistic Regression over full-HTML word TF-IDF. Person 2 selected its threshold on a validation subset drawn from the public BrowseSafe-Bench training split. The committed directory has the model card and 2,208 validation predictions in the `training.logs` schema. Live verification requires the original fitted weights from Person 2. [Detector and v0 implementation](../training/train_v0.py)
+
+```bash
+python -m evaluation.evaluate --recorded-validation training/results/v0 --seed 42
+```
+
+Results go to `evaluation/output/recorded-val/`. The evaluator preserves the supplied predictions and accepts legacy rounding at a recorded cutoff. Newer logs retain full score precision and often time only part of the validation split. This route also accepts Laya validation directories with `run_info.json` and `predictions.csv`. The recorded exports lack the training IDs and source fields needed for an independent overlap audit.
 
 ### Live validation and final test
 
-Stage Person 1's prepared splits under `data/processed/`. Supply a trusted fitted model manifest or use `--models` with staged model-card directories and Person 2's `training.detector` on the Python import path. Validation is the default. The pilot's `data/{train,val}.parquet` layout and the previous `data/output/` layout are also recognized when the requested split files are together. Explicit split paths take precedence.
+Stage Person 1's `train.parquet`, `val.parquet` and `manifest.json` under `data/processed/`. Stage the trusted `v1` and `qwen-head` folders under `training/artifacts/models/` and install their training runtime. Validation is the default. `--models` also accepts explicit directories, and `--model-root` changes the search root for short names. Legacy split inputs and `--model-manifest` remain supported.
 
 ```bash
-python -m evaluation.evaluate --split val \
-    --model-manifest evaluation/input/frozen-models.json \
+python -m evaluation.evaluate --models v1,qwen-head --split val --out evaluation/results \
+    --train-data data/processed/train.parquet --val-data data/processed/val.parquet \
     --experiments training/results/experiments.csv --batch-size 1 --seed 42
 ```
 
-After Person 2 confirms the final configurations and thresholds, run the held-out command using the approved models. For the model-card route, substitute `--models models/final,models/final-qwen` for `--model-manifest` once those fitted directories are available. The public placeholder is for validation.
+For P3-06, run the held-out command only after Person 2 confirms the final configurations and thresholds and the confidence-interval procedure is ready. Supply the actual approved model-card directories or frozen manifest. The public placeholder and development sample are validation inputs.
 
 ```bash
 python -m evaluation.evaluate --split test --confirm-frozen \
@@ -104,16 +107,14 @@ python -m evaluation.evaluate --split test --confirm-frozen \
     --experiments training/results/experiments.csv --batch-size 1 --seed 42
 ```
 
-Live outputs default to `evaluation/output/val/` and `evaluation/output/test/`. Supply `--augmentation-metadata data/processed/train_augmented.parquet` when it describes the training used by the augmented model. Use a dedicated output directory per split and run. `run_metadata.json` is published last and records input fingerprints, the evaluator Git revision, and the run scope.
+Live outputs default to `evaluation/output/val/` and `evaluation/output/test/`. Supply `--augmentation-metadata data/processed/train_augmented.parquet` when it describes the model's augmented training. Explicit validation output adds the issue #27 copies under `val/` and `summary.md`, alongside the canonical files Person 4 reads. Live team validation at `--out evaluation/results` also copies event files to `runs/eval-val/<run_id>/`. Sample, fixture, and recorded runs keep their copies inside the chosen output directory. `run_metadata.json` is the completion marker.
 
 ### Fitted Run A pilot bundle
 
-Once Person 2 supplies a team-data Run A directory containing `config.json`, `metrics.csv`, and `tfidf_logistic.joblib`, the evaluator can validate it directly. Install `evaluation/requirements-pilot.txt` and make Person 2's `training.pilot_data` module importable. If the feature checkout has only evaluation code, stage all of `training/` with `git archive origin/main training | tar -x -C evaluation/input/person2` after creating that directory, and prepend the staged directory to `PYTHONPATH`.
+Once Person 2 supplies a team-data Run A directory containing `config.json`, `metrics.csv`, and `tfidf_logistic.joblib`, the evaluator can validate it directly. Make Person 2's `training.pilot_data` module importable at the revision used to save the pipeline.
 
 ```bash
-python -m pip install -r evaluation/requirements-pilot.txt
-PYTHONPATH="$PWD/evaluation/input/person2${PYTHONPATH:+:$PYTHONPATH}" \
-    python -m evaluation.evaluate --split val \
+python -m evaluation.evaluate --split val \
     --train-data data/processed/train.parquet --val-data data/processed/val.parquet \
     --pilot-model-dir training/artifacts/team-pilot-a --batch-size 1
 ```
@@ -150,7 +151,7 @@ Include `entry_id`, `pair_id`, `markdown`, or `html` where available. The evalua
 
 ## Person 2 model interfaces
 
-`--models` expects local model-card directories and delegates scoring to `training.detector.load_detector`. It uses the card's `view`, verifies the detector's `threshold`, and applies it to the detector's score. The native loader uses the class-1 probability when available, a sigmoid of a decision margin for other scikit-learn models, or the frozen Qwen encoder and head for a Qwen bundle. Training exposure remains unknown if the card leaves the training variant unspecified. The actual scikit-learn detector has been tested with a synthetic saved model.
+`--models` delegates to `training.detector.load_detector`, uses the card's `view`, and applies its stored `score >= threshold` rule once per page. The native sklearn loader restores the fitted preprocessing and class-1 scoring. Person 2's calibrated SVM uses `predict_proba`, and the legacy decision-function fallback uses the detector's sigmoid scale. Keyword scores are rule shares. Qwen bundles use `head.pt` and `qwen.json` with the pinned backbone and token policy. Keep the required custom modules and runtime versions from the training revision available.
 
 For a fitted scikit-learn pipeline, use the [model manifest template](input/model_manifest.example.json) and fill in the delivered paths and validation-selected settings. The root object has a nonempty `models` array and optional `schema_version` of 1. Each row is one frozen model configuration.
 
@@ -162,6 +163,7 @@ For a fitted scikit-learn pipeline, use the [model manifest template](input/mode
 | `feature_type` | Nonblank descriptor such as `keywords`, `word_tfidf`, or `char_tfidf`. |
 | `augmentation` | `original` or `augmented`. JSON booleans `false` and `true` are also accepted. |
 | `score_method` | `predict_proba`, `decision_function`, `none`, or `detector_score` for a local team detector folder. |
+| `model_family`, `score_type` | Optional chart family and score semantics. Declare probability scores for calibration and high-confidence errors when supported by the model. |
 | `threshold` | Optional frozen cutoff on the configured positive-class score. A score at or above it predicts 1. Omit or use null to use the estimator's `predict()`. Probability thresholds must be in [0, 1]. |
 | `hyperparameters` | Optional JSON object recording the settings used to train the fitted pipeline. |
 | `threshold_policy`, `train_manifest_sha` | Optional validation cutoff policy and training data provenance copied from Person 2. |
@@ -187,7 +189,7 @@ Use the [CSV header template](input/experiment_results.example.csv). The demo ge
 | `cv_pr_auc`, `val_pr_auc`, `val_recall_at_1fpr` | Optional scores kept in the normalized table. A sweep with CV PR-AUC for every compared value uses that metric. |
 | `comparison_group` | Optional validation protocol identifier. The parser uses `git_sha` and `n_val` as a fallback when both are available. |
 
-The legacy `split,model_family,input_column,feature_type,augmentation,hyperparameters,f1` schema remains supported. If a `split` field is present, only `val` or `validation` rows enter the charts. The team schema's `val_*` fields identify validation scores when the split column is absent. Pilot `metrics.csv` is a separate format.
+The legacy `split,model_family,input_column,feature_type,augmentation,hyperparameters,f1` schema remains supported. In the current trainer CSV, `params_json.stage=cv` with blank validation fields identifies training-fold tuning, which feeds CV sweeps and `cv_trials.csv`. Validation rows feed matched ablations. Explicit test rows are excluded. The parser preserves `data_tag` and validation size as comparability evidence. Pilot `metrics.csv` is a separate format.
 
 Each ablation compares validation rows with the other recorded settings held fixed. Runs sharing the same configuration and protocol are averaged, and the CSV retains repeat counts. Hyperparameter sweeps vary one parameter while holding its peers and the other recorded settings fixed. Use separate protocol IDs when remaining settings differ. A blank protocol ID assumes shared settings, and the report flags that assumption. The comparison report counts unmatched configurations and lists which fixed fields vary among them. When a chart has more than eight sweeps or sixteen matched pairs, the CSV still contains them all. Missing, tagged synthetic, or malformed experiment data in a real run produces explicit skipped-chart entries. Quote CSV fields that contain commas, including multi-parameter JSON objects.
 
@@ -213,7 +215,7 @@ The positive class is malicious (1). TP counts flagged malicious pages, TN count
 | Inference time | Total wall-clock seconds spent producing live evaluation labels or summed recorded pilot latency. | Describes classification cost under the recorded hardware and batch size. |
 | Sample count | `n = TP + TN + FP + FN` | Gives the denominator for overall classification results. |
 
-Time covers the call to `predict()` or the configured scoring call and cutoff when a frozen threshold supplies the labels. Model loading and report generation are excluded. Median and 95th-percentile per-page latency require recorded per-page timings or a live run with `--batch-size 1`. Pilot timings were recorded by Person 2, with a warm-up. Hardware and warm-up differences matter when comparing durations across runs.
+Time covers the call to `predict()` or the configured score and cutoff. Live timing includes the first scoring call, which can initialize a lazy Qwen model. Per-page percentiles use a batch-one run or finite recorded timings. The report gives the timed-page denominator overall and in fixed bins of up to 4,096, 4,097–16,384, 16,385–65,536, and over 65,536 raw characters. `meets_team_target` is evaluated at the documented validation-selected cutoff and requires observed recall of at least 90% and observed FPR of at most 1%.
 
 A zero denominator yields JSON `null` and an empty CSV cell. The evaluator reports ROC-AUC, AP, and PR-AUC only for subsets with both classes and a finite ranking score for every row. The keyword pilot's rule counts supply ranking scores. Its counts and SVM margins are unsuitable for probability-based error confidence. Threshold sweeps visualize the supplied scores and mark the configured cutoff. The evaluator uses that cutoff for all reported decisions.
 
@@ -229,15 +231,17 @@ A group is **seen** if it appears in the training split or the model's augmentat
 
 Cohorts pool eligible examples before computing rates, and tables report both class counts and sample counts. Differences are calculated as unseen minus seen when both rates exist. Attack categories use malicious recall and false-negative rate with their counts. Domain cohorts can include both classes and use the applicable metrics from the table above.
 
+A model-card training-manifest mismatch or a different training-pair count makes exposure unknown for that model. The cohort analysis describes the supplied models and splits. Controlled leave-one-group-out experiments require separate fits and validation cutoffs for each excluded category.
+
 ## TensorBoard
 
 From the activated virtual environment, launch the viewer with the demo log directory.
 
 ```bash
-tensorboard --logdir evaluation/output/demo/tensorboard --host 127.0.0.1 --port 6006
+tensorboard --logdir evaluation/results/demo/tensorboard --host 127.0.0.1 --port 6006
 ```
 
-For a different run, point `--logdir` at its `tensorboard/` directory. Select `comparison` for charts or a group under `models/` for the split-specific scalars, confusion matrix, and model configuration. Each scalar uses step 0. The run context records the scope and Git revision. [TensorBoard on port 6006](http://127.0.0.1:6006/)
+For an explicit output, point `--logdir` at its `tensorboard/` directory or the issue #27 `runs/eval-val/` copy. Select `comparison` for model comparisons and calibration. Each model run contains its scalars, confusion matrix, configuration, and a native PR curve if ranking scores are available. Its PR-axis note explains when the plugin uses normalized distinct-score ranks. The actual cutoffs and exported scores stay in their original units. [TensorBoard on port 6006](http://127.0.0.1:6006/)
 
 ## Run on a Linux EC2 host
 
@@ -264,4 +268,4 @@ Use the [output schema](OUTPUT_SCHEMA.md) for filenames, metric keys, and exampl
 
 ## Current limitations
 
-The recorded public pilot, recorded v0 validation, and synthetic paths have been verified headlessly. The prepared BrowseSafe++ splits, final fitted models, and validation experiment grid remain team deliverables. Exact overlap checks cover exposed source fields. Near-duplicate detection and confirmation of the actual fitted training rows depend on the handoff from Persons 1 and 2. Pair-resampled confidence intervals and leave-one-group-out experiments belong to the later final evaluation. The latter require separately trained, frozen group-holdout models from Person 2. EC2 execution remains a Person 4 handoff step.
+Local verification covered the public recorded pilot and placeholder, recorded Laya, the standalone demo, and live classical detectors fitted only on Person 1's synthetic fixture. The real sample and full validations require authorized splits and the fitted bundles. Person 4's staging and dashboard contracts were exercised locally. GitHub Actions, hosted TensorBoard, and EC2 execution remain to be verified with team inputs. See the handoff for later experiment and reporting work. [Team integration](INTEGRATION.md)

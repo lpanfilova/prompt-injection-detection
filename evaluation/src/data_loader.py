@@ -4,6 +4,7 @@ import csv
 from dataclasses import dataclass, field
 from hashlib import sha256
 from ipaddress import IPv6Address
+import json
 from itertools import combinations
 from numbers import Integral, Real
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as parquet
 
-from .artifacts import PARQUET_SOURCE_KEY, SYNTHETIC, check_input_source
+from .artifacts import PARQUET_SOURCE_KEY, SYNTHETIC, check_input_source, read_json
 
 TEXT_COLUMNS = ("markdown", "html")
 ID_COLUMNS = ("entry_id", "pair_id")
@@ -212,13 +213,55 @@ def read_table(path: Path, *, allow_synthetic=False, columns=None):
             metadata = schema.metadata or {}
             check_input_source(
                 path, allow_synthetic=allow_synthetic,
-                tagged_synthetic=metadata.get(PARQUET_SOURCE_KEY) == SYNTHETIC.encode(),
+                tagged_synthetic=synthetic_parquet(metadata),
             )
             selected = [name for name in columns if name in schema.names] if columns is not None else None
             return pd.read_parquet(path, columns=selected, engine="pyarrow", dtype_backend="numpy_nullable")
         raise ValueError("Expected a .csv or .parquet file.")
     except (OSError, ValueError) as exc:
         raise ValueError(f"Could not read {path}: {exc}") from exc
+
+
+def producer_source(metadata):
+    """Read Person 1's optional source record from Parquet schema metadata."""
+    try:
+        source = json.loads(metadata.get(b"source", b"{}"))
+    except (ValueError, TypeError):
+        return {}
+    return source if isinstance(source, dict) else {}
+
+
+def synthetic_parquet(metadata):
+    """Recognize evaluation fixtures and Person 1's raw and prepared fixtures."""
+    return (metadata.get(PARQUET_SOURCE_KEY) == SYNTHETIC.encode() or metadata.get(b"synthetic") == b"true"
+            or producer_source(metadata).get("synthetic") is True)
+
+
+def dataset_scope(paths, fingerprints, releases):
+    """Identify fixture, sample, or full releases using schema metadata or pinned hashes."""
+    schemas = {split: parquet.read_schema(path).metadata or {} for split, path in paths.items()}
+    fixture = {split for split, schema in schemas.items() if synthetic_parquet(schema)}
+    if fixture:
+        if fixture != set(paths):
+            raise ValueError("Synthetic fixtures and unmarked data cannot be mixed in the same evaluation.")
+        return "fixture"
+    selections = {str(producer_source(schema).get("selection")) for schema in schemas.values()}
+    source_scope = {
+        "all labeled training shards": "full",
+        "seeded whole-group selection from first sufficient sorted training shards": "sample",
+    }
+    known = {value for selection, value in source_scope.items() if selection in selections}
+    if len(known) > 1:
+        raise ValueError("Sample and full releases cannot be mixed in the same evaluation.")
+    for scope in ("sample", "full"):
+        release_path = releases / f"{scope.upper()}_RELEASE.json"
+        if not release_path.is_file():
+            continue
+        files = read_json(release_path)["files"]
+        if all(path in fingerprints and files.get(f"{split}.parquet", {}).get("sha256") == fingerprints[path]
+               for split, path in paths.items()):
+            return scope
+    return known.pop() if len(selections) == 1 and known else None
 
 
 def load_splits(paths, *, allow_synthetic=False, text_columns=TEXT_COLUMNS, require_metadata=True,

@@ -6,10 +6,12 @@ from contextlib import contextmanager
 from hashlib import sha256
 from math import isfinite
 from pathlib import Path
+from shutil import copytree, rmtree
 from tempfile import TemporaryDirectory
 
 PRODUCER = "cmpe255-prompt-injection-evaluation"
 MANAGED = ("metrics", "charts", "errors", "robustness", "tensorboard", "reports", "fixtures")
+VALIDATION_EXPORTS = ("val", "summary.md")
 METADATA = "run_metadata.json"
 SYNTHETIC = "synthetic"
 PARQUET_SOURCE_KEY = b"cmpe255_evaluation_data_source"
@@ -64,7 +66,7 @@ def check_input_source(path, *, allow_synthetic=False, tagged_synthetic=False):
                     tagged_synthetic = True
                     break
     if tagged_synthetic:
-        raise ValueError(f"{path} is a synthetic evaluation fixture. Use --demo or supply real inputs.")
+        raise ValueError(f"{path} is a synthetic evaluation fixture. Use --demo, marked --fixture-data, or real inputs.")
 
 
 def fingerprint_inputs(paths, display_path):
@@ -80,9 +82,9 @@ def fingerprint_inputs(paths, display_path):
     return fingerprints
 
 
-def publish(stage, output):
+def publish(stage, output, managed):
     """Move generated paths into place, with the completion marker published last."""
-    order = (*MANAGED, METADATA)
+    order = (*managed, METADATA)
     backup = stage / ".previous"
     backup.mkdir()
     moved_old = []
@@ -107,7 +109,8 @@ def publish(stage, output):
 
 
 @contextmanager
-def staged_run(output: Path, data_source: str, *, evaluation_split="test", prediction_source="live"):
+def staged_run(output: Path, data_source: str, *, evaluation_split="test", prediction_source="live",
+               compatibility_exports=False):
     """Serialize writers to this destination and preserve the last successful run on failure."""
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".evaluation.lock").open("a") as lock:
@@ -115,8 +118,8 @@ def staged_run(output: Path, data_source: str, *, evaluation_split="test", predi
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError(f"An evaluation is already writing to {output}.") from None
-        if any((output / name).exists() or (output / name).is_symlink()
-               for name in (*MANAGED, METADATA)):
+        managed = (*MANAGED, *VALIDATION_EXPORTS) if compatibility_exports else MANAGED
+        if any((output / name).exists() or (output / name).is_symlink() for name in (*managed, METADATA)):
             try:
                 prior = read_json(output / METADATA)
             except (OSError, ValueError):
@@ -130,18 +133,39 @@ def staged_run(output: Path, data_source: str, *, evaluation_split="test", predi
                     f"{output} contains artifacts without a matching evaluation marker. "
                     "Choose a separate --output-dir."
                 )
+            if prior.get("compatibility_exports"):
+                managed = (*MANAGED, *VALIDATION_EXPORTS)
+            elif compatibility_exports and any((output / name).exists() or (output / name).is_symlink()
+                                               for name in VALIDATION_EXPORTS):
+                raise ValueError(f"{output} contains existing validation exports owned by another run.")
         with TemporaryDirectory(prefix=".evaluation-", dir=output) as temp:
             stage = Path(temp)
             for name in MANAGED:
                 if name != "fixtures":
                     (stage / name).mkdir()
             yield stage
-            publish(stage, output)
+            publish(stage, output, managed)
 
 
-def protect_inputs(paths, output):
+def protect_inputs(paths, output, *, compatibility_exports=False):
     """Reject inputs placed in a directory that publishing would replace."""
-    managed_paths = [output / name for name in (*MANAGED, METADATA)]
+    managed = (*MANAGED, *VALIDATION_EXPORTS) if compatibility_exports else MANAGED
+    managed_paths = [output / name for name in (*managed, METADATA)]
     for path in paths:
         if path is not None and any(path.is_relative_to(parent) for parent in managed_paths):
             raise ValueError(f"Input {path} is inside managed output. Move it outside {output}.")
+
+
+@contextmanager
+def validation_event_export(source, destination):
+    """Publish an immutable event copy and roll it back if the enclosing run fails."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".events-", dir=destination.parent) as staging:
+        temp = Path(staging) / "events"
+        copytree(source, temp)
+        temp.rename(destination)
+    try:
+        yield
+    except BaseException:
+        rmtree(destination)
+        raise

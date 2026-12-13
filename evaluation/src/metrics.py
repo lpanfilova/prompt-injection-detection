@@ -4,6 +4,9 @@ import numpy as np
 from sklearn.metrics import average_precision_score, classification_report, confusion_matrix, roc_auc_score
 
 VALIDATION_FPR_POLICY = "lowest score with validation FPR <= 1%"
+TARGET_FPR = 0.01
+TARGET_RECALL = 0.90
+LENGTH_BINS = ((0, 4096), (4097, 16384), (16385, 65536), (65537, None))
 
 
 def divide(numerator, denominator):
@@ -27,6 +30,15 @@ def score_availability(n, positives, negatives, scores):
 
 
 def binary_metrics(actual, predicted, scores=None):
+    """Compute binary rates and ranking metrics on the same rows, with explicit missing values."""
+    actual, predicted = np.asarray(actual), np.asarray(predicted)
+    if (actual.ndim != 1 or actual.shape != predicted.shape
+            or not np.isin(actual, [0, 1]).all() or not np.isin(predicted, [0, 1]).all()):
+        raise ValueError("Labels and predictions must be aligned one-dimensional binary arrays.")
+    if scores is not None:
+        scores = np.asarray(scores, dtype=float)
+        if scores.shape != actual.shape:
+            raise ValueError("Scores must have one value per label.")
     tn = fp = fn = tp = 0
     if len(actual):
         tn, fp, fn, tp = map(int, confusion_matrix(actual, predicted, labels=[0, 1]).ravel())
@@ -69,18 +81,52 @@ def operating_metrics(frame, prediction, stats, *, threshold_policy=None):
             positive, negative = positions[np.argsort(-actual[positions])]
             scored_pairs += 1
             ranked_pairs += int(prediction.scores[positive] > prediction.scores[negative])
-    fpr = stats["false_positive_rate"]
-    meets_budget = fpr <= 0.01 if fpr is not None else None
-    latency = prediction.page_details.get("latency_ms")
+    fpr, recall = stats["false_positive_rate"], stats["recall"]
+    meets_budget = fpr <= TARGET_FPR if fpr is not None else None
+    uses_policy = threshold_policy == VALIDATION_FPR_POLICY
+    target_met = None
+    if uses_policy and meets_budget is not None and recall is not None:
+        target_met = meets_budget and recall >= TARGET_RECALL
+    latency = measured_latency(prediction.page_details)
     return {
-        "target_fpr": 0.01, "meets_target_fpr": meets_budget,
-        "recall_at_1fpr": stats["recall"] if threshold_policy == VALIDATION_FPR_POLICY else None,
-        "recall_within_fpr_budget": stats["recall"] if meets_budget else None,
+        "target_fpr": TARGET_FPR, "target_recall": TARGET_RECALL, "meets_target_fpr": meets_budget,
+        "recall_at_1fpr": recall if uses_policy else None,
+        "recall_within_fpr_budget": recall if meets_budget else None,
+        "meets_team_target": target_met,
         "n_complete_pairs": complete_pairs, "pair_accuracy": divide(correct_pairs, complete_pairs),
         "n_scored_pairs": scored_pairs, "pair_ranking": divide(ranked_pairs, scored_pairs),
-        "p50_latency_ms": float(np.percentile(latency, 50)) if latency is not None and len(latency) else None,
-        "p95_latency_ms": float(np.percentile(latency, 95)) if latency is not None and len(latency) else None,
+        **latency_percentiles(latency[np.isfinite(latency)]),
     }
+
+
+def measured_latency(details):
+    """Use only finite, nonnegative per-page timings."""
+    values = np.asarray(details.get("latency_ms", []), dtype=float)
+    return np.where(np.isfinite(values) & (values >= 0), values, np.nan)
+
+
+def latency_percentiles(timings):
+    """Summarize the timing sample with its actual denominator."""
+    p50, p95 = np.percentile(timings, [50, 95]).tolist() if len(timings) else (None, None)
+    return {"n_timed_pages": len(timings), "p50_latency_ms": p50, "p95_latency_ms": p95}
+
+
+def latency_by_length(prediction):
+    """Report timing coverage and percentiles in fixed raw-character bins."""
+    chars = np.asarray(prediction.page_details.get("n_chars", []), dtype=float)
+    latency = measured_latency(prediction.page_details)
+    if not len(chars):
+        return []
+    if not len(latency):
+        latency = np.full(len(chars), np.nan)
+    rows = []
+    for minimum, maximum in LENGTH_BINS:
+        subset = (chars >= minimum) & (chars <= (maximum if maximum is not None else np.inf)) & np.isfinite(chars)
+        rows.append({
+            "min_chars": minimum, "max_chars": maximum, "n_pages": int(subset.sum()),
+            **latency_percentiles(latency[subset & np.isfinite(latency)]),
+        })
+    return rows
 
 
 def report_by_label(actual, predicted):

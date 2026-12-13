@@ -200,6 +200,7 @@ def test_documented_detector_loader_uses_card_view_and_score_units(tmp_path, mon
     monkeypatch.setitem(sys.modules, "training.detector", module)
     card = {"name": "Fixture detector", "version": "v1", "view": "html", "family": "fixture",
             "threshold": expected.threshold, "params": {}}
+    expected.card = card
     (tmp_path / "model_card.json").write_text(json.dumps(card), encoding="utf-8")
     spec = read_detector_spec(tmp_path)
     frame = pd.DataFrame({"markdown": ["different", "<different>"], "html": ["<fixture>", "plain"]})

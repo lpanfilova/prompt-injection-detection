@@ -17,12 +17,14 @@ from sklearn.feature_extraction.text import CountVectorizer
 from sklearn.metrics import average_precision_score, confusion_matrix, roc_auc_score
 from sklearn.pipeline import make_pipeline
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+from tensorboardX import SummaryWriter
 
 from evaluation.src.artifacts import read_json
 from evaluation.src.data_loader import read_augmentation, read_table
 from evaluation.src.error_analysis import ERROR_FIELDS
 from evaluation.src.experiments import analyze_experiments
 from evaluation.src.model_loader import load_model, parse_spec
+from infra.pipeline_artifacts import stage
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -96,7 +98,7 @@ def test_end_to_end_demo_output_contract(demo_output):
     assert "Synthetic demo" in (output / "reports" / "error_analysis.md").read_text(encoding="utf-8")
 
     charts = read_json(output / "charts" / "chart_status.json")["charts"]
-    assert len(charts) == 21
+    assert len(charts) == 22
     skipped = {"latency_percentiles.png", "latency_by_page_length.png"}
     for name, row in charts.items():
         if name in skipped:
@@ -111,7 +113,7 @@ def test_end_to_end_demo_output_contract(demo_output):
 
     logs = output / "tensorboard" / metadata["run_id"]
     combined = read_events(logs / "comparison")
-    assert "charts/model_comparison" in combined.Tags()["images"]
+    assert {"charts/model_comparison", "charts/calibration_curves"} <= set(combined.Tags()["images"])
     for row in models:
         model_logs = read_events(logs / "models" / row["artifact_id"])
         assert {"test/accuracy", "test/f1", "test/inference_time_seconds",
@@ -119,6 +121,11 @@ def test_end_to_end_demo_output_contract(demo_output):
         assert "charts/confusion_matrix" in model_logs.Tags()["images"]
         assert "model/configuration/text_summary" in model_logs.Tags()["tensors"]
         assert ("test/roc_auc" in model_logs.Tags()["scalars"]) == (row["score_method"] != "none")
+        curves = model_logs.PluginTagToContent("pr_curves") if row["score_method"] != "none" else {}
+        assert ("test/precision_recall" in curves) == (row["score_method"] != "none")
+        if curves:
+            pr = model_logs.Tensors("test/precision_recall")[0].tensor_proto
+            assert [dim.size for dim in pr.tensor_shape.dim] == [6, 127]
 
 
 def test_demo_metrics_and_error_ids_match_an_independent_prediction_oracle(demo_output):
@@ -154,6 +161,22 @@ def test_demo_metrics_and_error_ids_match_an_independent_prediction_oracle(demo_
         assert fn.loc[fn["model_name"].eq(name), "entry_id"].tolist() == (
             test.loc[(actual == 1) & (predicted == 0), "entry_id"].tolist()
         )
+
+
+def test_person_4_can_stage_the_fixture_demo(demo_output, tmp_path, monkeypatch):
+    """Exercise the workflow's separate fixture artifact path and source marker."""
+    with SummaryWriter(str(tmp_path / "training/runs/fixture")) as writer:
+        writer.add_scalar("validation/pr_auc", 0.5, 0)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PIPELINE_EXPERIMENTS", str(demo_output / "fixtures" / "experiment_results.csv"))
+    monkeypatch.setenv("GITHUB_SHA", "fixture-workflow")
+    public = tmp_path / "public"
+    stage(demo_output, public, "fixture")
+    metadata = read_json(public / "results/fixture/run_metadata.json")
+    assert (metadata["data_source"], metadata["evaluation_split"]) == ("synthetic", "test")
+    assert metadata["is_final_test"] is False
+    assert "independently fitted demo models" in (public / "results/fixture/summary.md").read_text()
+    assert not list(public.rglob("*.parquet")) and not list(public.rglob("*.joblib"))
 
 
 def test_copied_synthetic_inputs_cannot_be_published_as_real(tmp_path, demo_output):

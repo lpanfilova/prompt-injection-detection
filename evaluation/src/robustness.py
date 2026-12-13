@@ -41,7 +41,8 @@ def inventory_coverage(spec, inventory, group_values_complete):
     return "complete_inventory", None
 
 
-def analyze_exposure(test, prediction, spec, train, val, column, inventory):
+def analyze_exposure(test, prediction, spec, train, val, column, inventory, *, training_coverage_reason=None):
+    """Measure cohort performance using only training membership supported by the inputs."""
     if spec.augmentation == "original":
         inventory = None
     base_groups = group_members(train, column)
@@ -59,6 +60,9 @@ def analyze_exposure(test, prediction, spec, train, val, column, inventory):
 
     training_groups = base_groups | extra_groups if spec.augmentation != "unknown" else set()
     coverage, coverage_reason = inventory_coverage(spec, inventory, inventory_complete)
+    if training_coverage_reason:
+        training_groups = set()
+        coverage, coverage_reason = "unverified_training", training_coverage_reason
     complete = coverage_reason is None
     actual = test["label"].to_numpy()
 

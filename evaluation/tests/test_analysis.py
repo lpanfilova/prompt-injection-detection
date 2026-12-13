@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -188,3 +190,23 @@ def test_public_pilot_metrics_are_not_used_for_validation_tuning(tmp_path):
     report, pairs, sweeps = analyze_experiments(path, tmp_path)
     assert report["status"] == "skipped" and "pilot scores" in report["reason"]
     assert pairs.empty and sweeps.empty
+
+
+def test_native_cv_trials_do_not_enter_validation_matches(tmp_path):
+    """Trainer CV scores remain usable when the native validation columns are blank."""
+    common = {"family": "sklearn", "model": "logreg", "features": "word", "view": "markdown",
+              "augmentation": "none", "git_sha": "revision", "n_train": 30}
+    trainer_rows = []
+    for value, score in ((0.1, 0.6), (1.0, 0.7)):
+        trainer_rows.append(dict(common, val_f1=None, cv_pr_auc=score, params_json=json.dumps({
+            "stage": "cv", "model_params": {"C": value}, "fold_pr_auc": [score], "data_tag": "dev0", "folds": 3,
+        })))
+    trainer_rows.append(dict(common, val_f1=0.8, cv_pr_auc=0.7, params_json=json.dumps({
+        "stage": "refit", "model_params": {"C": 1.0}, "data_tag": "dev0",
+    })))
+    path = tmp_path / "native.csv"
+    pd.DataFrame(trainer_rows).to_csv(path, index=False)
+    report, pairs, sweeps = analyze_experiments(path, tmp_path)
+    assert report["validation_rows"] == 1 and report["cv_trial_rows"] == 2
+    assert pairs.empty and sweeps["parameter"].tolist() == ["model.C", "model.C"]
+    assert sweeps["mean_cv_pr_auc"].tolist() == [0.6, 0.7] and sweeps["mean_f1"].isna().all()

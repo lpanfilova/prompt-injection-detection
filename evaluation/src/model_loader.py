@@ -15,7 +15,12 @@ from sklearn.exceptions import InconsistentVersionWarning
 from .artifacts import MODEL_SOURCE_ATTRIBUTE, SYNTHETIC, check_input_source, read_json
 from .data_loader import TEXT_COLUMNS, is_binary_label, is_text
 
-PROBABILITY_METHODS = ("predict_proba", "token_probability")
+SCORE_TYPES = ("probability", "margin", "rule_score", "ranking", "none")
+FAMILY_ALIASES = {
+    "logisticregression": "logreg", "multinomialnb": "nb", "naive-bayes": "nb", "linear-svm": "svm",
+    "keywords": "keyword", "qwen-head": "qwen",
+}
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -32,8 +37,19 @@ class ModelSpec:
     augmentation_expected_rows: int | None
     threshold_policy: str | None = None
     train_manifest_sha: str | None = None
+    model_family: str | None = None
+    score_type: str | None = None
+
+    @property
+    def reported_score_type(self):
+        """Distinguish probability output from margins, rule scores, and unknown ranking scales."""
+        return self.score_type or {
+            "predict_proba": "probability", "token_probability": "probability", "decision_function": "margin",
+            "rule_count": "rule_score", "none": "none",
+        }.get(self.score_method, "ranking")
 
     def as_dict(self, display_path=str):
+        """Expose model configuration with paths formatted by the current run."""
         return {
             "model_name": self.model_name,
             "artifact_id": self.artifact_id,
@@ -42,6 +58,8 @@ class ModelSpec:
             "feature_type": self.feature_type,
             "augmentation": self.augmentation,
             "score_method": self.score_method,
+            "model_family": self.model_family,
+            "score_type": self.reported_score_type,
             "threshold": self.threshold,
             "hyperparameters": self.hyperparameters,
             "augmentation_metadata_path": (
@@ -68,25 +86,46 @@ def artifact_id_for(name):
 
 
 def local_path(value, base):
+    """Resolve a caller-approved local path without downloading a model."""
     if not is_text(value) or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", value) or value.startswith("//"):
         raise ValueError("Expected a trusted local file path. URL and network paths are unsupported.")
     return (base / Path(value).expanduser()).resolve()
 
 
+def model_directory(value, base, model_root=None):
+    """Find an explicit directory or a unique name in the team's local model layouts."""
+    directory = local_path(value, base)
+    if (directory / "model_card.json").is_file() or Path(value).parent != Path(".") or Path(value).is_absolute():
+        return directory
+    roots = (model_root,) if model_root else (base / "training/artifacts/models", base / "models")
+    candidates = [folder / value for root in roots for folder in (root, root / "classical", root / "qwen_head")]
+    matches = {path.resolve() for path in candidates if (path / "model_card.json").is_file()}
+    if len(matches) == 1:
+        return matches.pop()
+    if matches:
+        raise ValueError(f"More than one local model card matches {value!r}. Pass the desired model directory.")
+    raise ValueError(f"No local model card found for {value!r}. Put the trusted model in training/artifacts/models "
+                     "or pass its directory with --models.")
+
+
 def augmentation_kind(value):
+    """Normalize producer values for augmented and original training."""
     if isinstance(value, bool):
         return "augmented" if value else "original"
-    if is_text(value) and value.strip().lower() in ("augmented", "original"):
-        return value.strip().lower()
-    raise ValueError("augmentation must be 'original', 'augmented', or a JSON boolean.")
+    if is_text(value):
+        kind = value.strip().lower()
+        if kind in ("augmented", "original", "none"):
+            return "original" if kind == "none" else kind
+    raise ValueError("augmentation must be 'original', 'none', 'augmented', or a JSON boolean.")
 
 
 def parse_spec(row, base):
+    """Validate a manifest row and preserve its frozen decision rule."""
     fields = ("model_name", "model_path", "input_column", "feature_type", "augmentation", "score_method")
     if not isinstance(row, dict) or any(field not in row for field in fields):
         raise ValueError(f"Each model must specify {', '.join(fields)}.")
     optional = ("threshold", "hyperparameters", "augmentation_metadata_path", "augmentation_expected_rows",
-                "threshold_policy", "train_manifest_sha")
+                "threshold_policy", "train_manifest_sha", "model_family", "score_type")
     unknown = sorted(set(row).difference(fields, optional))
     if unknown:
         raise ValueError(
@@ -108,12 +147,16 @@ def parse_spec(row, base):
             raise ValueError("A probability threshold must be between 0 and 1.")
     if method == "detector_score" and (threshold is None or not 0 <= threshold <= 1 + 1e-9):
         raise ValueError("The detector requires a fixed cutoff in the range allowed by the team model card.")
-    for key in ("threshold_policy", "train_manifest_sha"):
+    if threshold is None and row.get("threshold_policy") is not None:
+        raise ValueError("threshold_policy requires a frozen threshold.")
+    for key in ("threshold_policy", "train_manifest_sha", "model_family"):
         if row.get(key) is not None and not is_text(row[key]):
             raise ValueError(f"{key} must be a nonblank string.")
     params = row.get("hyperparameters", {})
     if not isinstance(params, dict):
         raise ValueError("hyperparameters must be a JSON object.")
+    if row.get("score_type") is not None and row["score_type"] not in SCORE_TYPES:
+        raise ValueError(f"score_type must be one of {', '.join(SCORE_TYPES)}.")
     name = row["model_name"].strip()
     identifier = artifact_id_for(name)
     augmentation = augmentation_kind(row["augmentation"])
@@ -127,7 +170,7 @@ def parse_spec(row, base):
         name, identifier, local_path(row["model_path"], base), row["input_column"],
         row["feature_type"].strip(), augmentation, method, threshold, params,
         local_path(inventory, base) if inventory is not None else None, expected,
-        row.get("threshold_policy"), row.get("train_manifest_sha"),
+        row.get("threshold_policy"), row.get("train_manifest_sha"), row.get("model_family"), row.get("score_type"),
     )
 
 
@@ -152,29 +195,51 @@ def read_manifest(path, *, allow_synthetic=False):
         raise ValueError(f"Invalid model manifest {path}: {exc}") from exc
 
 
-def read_detector_spec(directory):
+def read_detector_spec(directory, *, allow_synthetic=False):
     """Read the team model card and keep its cutoff in the detector's score units."""
     path = directory / "model_card.json"
-    card = read_json(path)
+    return detector_spec(read_json(path), path, allow_synthetic=allow_synthetic)
+
+
+def detector_spec(card, path, *, allow_synthetic=False):
+    """Adapt the card shared by saved sklearn and Qwen detectors."""
     if not isinstance(card, dict) or card.get("threshold") is None:
         raise ValueError(f"{path} must record a fixed model threshold.")
-    check_input_source(path, tagged_synthetic=card.get("data_source") == SYNTHETIC)
-    augmentation = card.get("augmentation")
     name = card.get("name")
     if is_text(name) and is_text(card.get("version")) and name != card["version"]:
         name = f"{name} ({card['version']})"
     params = card.get("params", {})
-    features = params.get("features") if isinstance(params, dict) else None
+    if not isinstance(params, dict):
+        raise ValueError(f"{path} must record params as an object.")
+    fixture_trained = str(params.get("data_tag", "")).split("-", 1)[0] == "fixture"
+    check_input_source(path, allow_synthetic=allow_synthetic,
+                       tagged_synthetic=card.get("data_source") == SYNTHETIC or fixture_trained)
+    augmentation = card.get("augmentation", params.get("augmentation"))
+    if card.get("augmentation") is not None and params.get("augmentation") is not None:
+        if augmentation_kind(card["augmentation"]) != augmentation_kind(params["augmentation"]):
+            raise ValueError(f"{path} contains contradictory augmentation settings.")
+    family = str(card.get("family") or "")
+    algorithm = str(params.get("model") or family).lower()
+    model_family = FAMILY_ALIASES.get(algorithm, algorithm)
+    score_type = {
+        "keyword": "rule_score", "logreg": "probability", "nb": "probability",
+        "qwen": "probability", "laya": "ranking",
+    }.get(model_family)
+    model_params = params.get("model_params")
+    if model_family == "svm" and isinstance(model_params, dict) and model_params.get("calibration_folds"):
+        score_type = "probability"
     spec = parse_spec({
         "model_name": name, "model_path": ".", "input_column": card.get("view"),
-        "feature_type": card.get("features") or features or card.get("family"), "augmentation": (
+        "feature_type": card.get("features") or params.get("features") or params.get("feature_kind") or family,
+        "augmentation": (
             "original" if augmentation is None else augmentation
         ),
         "score_method": "detector_score", "threshold": card["threshold"],
+        "model_family": model_family, "score_type": card.get("score_type") or score_type,
         "hyperparameters": params, "threshold_policy": card.get("threshold_policy"),
         "train_manifest_sha": card.get("train_manifest_sha"),
         "augmentation_expected_rows": card.get("augmentation_expected_rows"),
-    }, directory)
+    }, path.parent)
     return replace(spec, augmentation="unknown" if augmentation is None else spec.augmentation)
 
 
@@ -190,6 +255,7 @@ def positive_class_index(estimator):
 
 
 def load_model(spec, *, allow_synthetic=False):
+    """Load the explicitly trusted bundle, delegating team preprocessing to its detector."""
     if spec.score_method == "detector_score":
         try:
             from training.detector import load_detector
@@ -208,8 +274,14 @@ def load_model(spec, *, allow_synthetic=False):
             tagged_synthetic=getattr(getattr(detector, "pipeline", None), MODEL_SOURCE_ATTRIBUTE, None) == SYNTHETIC,
         )
         if (not callable(getattr(detector, "score", None)) or not callable(getattr(detector, "predict", None))
-                or getattr(detector, "threshold", None) != spec.threshold):
-            raise ValueError(f"Detector {spec.model_name!r} must expose score(), predict(), and the card's threshold.")
+                or getattr(detector, "threshold", None) != spec.threshold
+                or not isinstance(getattr(detector, "card", None), dict)
+                or detector.card.get("view") != spec.input_column):
+            raise ValueError(f"Detector {spec.model_name!r} must expose score(), predict(), and its original card.")
+        pipeline = getattr(detector, "pipeline", None)
+        if (pipeline is not None and not callable(getattr(pipeline, "predict_proba", None))
+                and positive_class_index(pipeline) != 1):
+            raise ValueError("The team detector's decision_function fallback requires class 1 in classes_[1].")
         return detector
     if spec.model_path is None or not spec.model_path.is_file():
         raise ValueError(f"Model {spec.model_name!r} file does not exist: {spec.model_path}")
@@ -271,16 +343,20 @@ def extract_scores(output, method, positive_index, n):
 
 
 def predict_in_batches(estimator, spec, frame, batch_size):
+    """Score each page once with the team's inclusive cutoff and keep rows in input order."""
     if batch_size < 1:
         raise ValueError("batch_size must be positive.")
     labels = []
     scores = []
     page_latencies = []
+    tokens, truncation = [], []
     inference_seconds = 0.0
     method = spec.score_method
     score = getattr(estimator, "score" if method == "detector_score" else method) if method != "none" else None
     positive_index = positive_class_index(estimator) if method in ("predict_proba", "decision_function") else None
     texts = frame[spec.input_column]
+    encoder = getattr(estimator, "encoder", None) if method == "detector_score" else None
+    has_token_metadata = hasattr(encoder, "last_n_tokens") and hasattr(encoder, "last_truncated")
     for offset in range(0, len(texts), batch_size):
         batch = texts.iloc[offset:offset + batch_size].tolist()
         try:
@@ -308,12 +384,19 @@ def predict_in_batches(estimator, spec, frame, batch_size):
                 f"on {spec.input_column} rows {offset}–{offset + len(batch) - 1}: {exc}"
             ) from exc
         labels.append(predicted.astype("int8"))
+        if has_token_metadata:
+            if len(encoder.last_n_tokens) != len(batch) or len(encoder.last_truncated) != len(batch):
+                raise ValueError(f"Detector {spec.model_name!r} returned misaligned token metadata.")
+            tokens.extend(encoder.last_n_tokens)
+            truncation.extend(encoder.last_truncated)
         inference_seconds += elapsed
         if batch_size == 1:
             page_latencies.append(elapsed * 1000)
     details = {"n_chars": texts.str.len().to_numpy()}
     if page_latencies:
         details["latency_ms"] = np.asarray(page_latencies)
+    if tokens:
+        details.update(n_tokens=np.asarray(tokens), token_truncated=np.asarray(truncation), truncated=np.asarray(truncation))
     return Prediction(
         np.concatenate(labels) if labels else np.empty(0, dtype="int8"),
         np.concatenate(scores) if scores else None,

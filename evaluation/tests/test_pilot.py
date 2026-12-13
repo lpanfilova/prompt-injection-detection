@@ -113,3 +113,27 @@ def test_recorded_validation_cannot_replace_live_validation(tmp_path):
     with pytest.raises(ValueError, match="matching evaluation marker"):
         with staged_run(tmp_path, "real", evaluation_split="val", prediction_source="recorded"):
             pytest.fail("recorded validation must publish in its own destination")
+
+
+def test_native_validation_allows_a_timing_sample_instead_of_imputing_latencies(tmp_path):
+    """Reconcile Person 2's rounded timing summary using only pages timed by the trainer."""
+    card = {
+        "name": "fixture-logreg", "family": "sklearn", "view": "markdown", "threshold": 0.5,
+        "threshold_policy": VALIDATION_FPR_POLICY, "params": {"model": "logreg", "data_tag": "fixture-mp3"},
+        "val_metrics": {"n": 4, "p50_ms": 2.222, "p95_ms": 3.222},
+    }
+    (tmp_path / "model_card.json").write_text(json.dumps(card), encoding="utf-8")
+    (tmp_path / "predictions.csv").write_text(
+        "run_id,entry_id,pair_id,split,label,score,prediction,latency_ms,n_chars,n_tokens,truncated\n"
+        "fixture-logreg,p0,p,val,0,0.2,0,1.1111,6,,False\n"
+        "fixture-logreg,p1,p,val,1,0.9,1,,8,,False\n"
+        "fixture-logreg,q0,q,val,0,0.1,0,,10,,False\n"
+        "fixture-logreg,q1,q,val,1,0.8,1,3.3333,12,,False\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="synthetic evaluation fixture"):
+        read_recorded_validation(tmp_path)
+    result = read_recorded_validation(tmp_path, allow_synthetic=True)
+    assert result.predictions["fixture-logreg"].inference_time_seconds is None
+    assert result.metrics["fixture-logreg"]["n_timed_pages"] == 2
+    assert result.metrics["fixture-logreg"]["p95_latency_ms"] == pytest.approx(3.22219)

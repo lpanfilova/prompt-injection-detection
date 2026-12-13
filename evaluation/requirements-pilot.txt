@@ -1,7 +1,3 @@
-# Runtime pins for loading Person 2's actual Run A Joblib pipeline.
+# Additional dependency used when staging a trusted Person 2 Hub bundle locally.
 -r requirements.txt
 huggingface-hub==2.7.0
-joblib==1.6.0
-numpy==2.5.5
-pyarrow==26.0.1
-scikit-learn==1.10.0
