@@ -172,3 +172,38 @@ python -m training.laya_baseline --help
 **Resumable:** every scored page is appended to the cache right away. Rerunning the same command reuses it, and a run id that already has an `experiments.csv` row is skipped unless `--force` is given. The test split is never read and nothing is uploaded.
 
 Results and the recommendation for the app are in [`results/laya_baseline.md`](results/laya_baseline.md).
+
+# Frozen Qwen features (P2-06)
+
+`python -m training.qwen_embed` runs the frozen **Qwen3.5-0.8B-Base** (revision `dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68`) over every sampled page and saves two last-layer vectors per page (PLAN 7.2): the state at the final token (an appended end-of-text token, as in the pilot's run C) and the mean over all real tokens. The head (P2-07) trains on them without the GPU.
+
+- **Input policy `clip`:** a page longer than 4,095 tokens keeps its first 2,047 and last 2,048 tokens, then gets EOS (4,096 in all). This is the same code the detector runs at inference (`QwenEncoder.tokenize`). `--policy windows` raises `NotImplementedError`.
+- **Sample:** the first `--train-pairs` pairs of a seed-42 shuffle of the training pair ids (the same pairs `train.py --max-pairs N` picks; both pages of each pair), plus every validation and test page. Test pages are only turned into features; nothing is fitted or scored on them here.
+- **Resumable:** pages are encoded in chunks of 64; each finished chunk is one shard file written atomically. Rerunning the same command skips pages already in a shard (same `entry_id` and same text hash), so Ctrl-C, `kill` or a crash loses at most one chunk. Training pairs are processed in shuffle order, so a run stopped early holds a smaller `--train-pairs` sample.
+- **Speed:** pages in a chunk are sorted by length and batched by a token budget (`--batch-tokens`, `--max-batch`); a GPU out-of-memory error halves the budget and retries. Progress lines show pages/hour, tokens/second and the ETA, and `timing.json` records the first-100-page time.
+
+## Overnight command
+
+Run it from the repository root once Person 1's `splits/v1` exist (in `data/processed/` or the dataset repo). `caffeinate -i` keeps the Mac awake; `val` goes first so the threshold split is never the one cut short.
+
+```sh
+caffeinate -i .venv/bin/python -m training.qwen_embed --data auto --splits val,train,test \
+  --train-pairs 1000 --policy clip --max-tokens 4096 --view markdown --dtype fp16 \
+  --out training/artifacts/qwen_features 2>&1 | tee -a training/artifacts/qwen_embed.log
+```
+
+- **To resume** after Ctrl-C, a crash or a reboot, run exactly the same command again.
+- **To shrink the sample** while it runs, stop it and rerun with a smaller `--train-pairs`; finished pages are kept, and the pairs done so far are the first ones of the same shuffle.
+- **To upload** (only to the private dataset repo named by `HF_DATA_REPO`, which must already exist), add `--push` to the same command once it has finished; it uploads `qwen.json`, `timing.json`, `index.parquet`, `last/` and `mean/` to `features/qwen/v1/clip4096-markdown/`. It refuses a public repo and the temporary `dev` data. Never commit the features.
+
+## Outputs and loader
+
+`training/artifacts/qwen_features/<tag>/clip4096-markdown/` (git-ignored) holds `qwen.json` (model, revision, clip rule, dtype, data hashes, git commit), `timing.json`, `progress.log`, `shards/<split>/shard-*.parquet`, `index.parquet` and `last/<split>.parquet`, `mean/<split>.parquet`. The index schema is in the docstring of `training/qwen_features.py`.
+
+```python
+from training.qwen_features import load_features, load_feature_frame
+X, y, ids = load_features("training/artifacts/qwen_features/v1/clip4096-markdown", "train", kind="last")  # or "mean"
+meta, X = load_feature_frame(run_dir, "val", "last")   # adds pair_id, n_tokens, truncated
+```
+
+`python -m training.qwen_features --dir <run folder> --probe` prints the page counts and fits an untuned logistic regression on the training pages (grouped by pair) as a sanity check.
