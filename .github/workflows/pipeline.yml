@@ -126,4 +126,4 @@ jobs:
           done
           echo "Published report: results/by-run/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/val" >> "$GITHUB_STEP_SUMMARY"
           .venv/bin/hf upload "$HF_MODEL_REPO" "$RUNNER_TEMP/publish" . --repo-type model
-          echo "[View TensorBoard](https://huggingface.co/$HF_MODEL_REPO/tfevents)" >> "$GITHUB_STEP_SUMMARY"
+          echo "[View TensorBoard](https://huggingface.co/$HF_MODEL_REPO/tensorboard)" >> "$GITHUB_STEP_SUMMARY"
