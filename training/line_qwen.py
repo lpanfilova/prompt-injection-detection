@@ -20,8 +20,6 @@ from training.qwen_encoder import QwenEncoder, read_qwen_config, write_qwen_conf
 if TYPE_CHECKING:
     import pandas as pd
 
-    from training.line_model import LineMaxClassifier
-
 FAMILY = "line-qwen"
 LINE_MODEL_FILE = "line_model.joblib"
 HEAD_FILE = "head.joblib"

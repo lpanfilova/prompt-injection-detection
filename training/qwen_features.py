@@ -187,7 +187,6 @@ def consolidate(run_dir: str | Path) -> list[Path]:
     Each file is written to a temporary name and renamed. Returns the files written.
     """
     import pyarrow as pa
-    import pyarrow.parquet as pq
 
     run_dir = Path(run_dir)
     written = []
