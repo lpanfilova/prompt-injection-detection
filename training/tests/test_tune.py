@@ -243,3 +243,17 @@ def test_cv_max_pairs_subsamples_cv_but_refits_on_everything(tmp_path):
     assert trial["run_id"].startswith("fixture-cv12-tune-") and trial["n_train"] == 24
     assert refit["run_id"] == "fixture-tuned-nb-word-markdown-none" and refit["n_train"] > 24
     assert json.loads(refit["params_json"])["source_trial"] == trial["run_id"]
+
+
+def test_existing_refit_is_replaced_for_new_cv_winner(tmp_path):
+    """Extending a search can replace the saved model when its selected trial changes."""
+    search = {"logreg": [1], "max_features": [0], "min_df": [1]}
+    path = write_tuning_config(tmp_path, search=search)
+    args = ["--config", str(path), "--configs", "logreg-char-html-none", "--top-ngrams", "0",
+            "--no-tensorboard"]
+    first = tune.main(args)["rows"][-1]
+    assert json.loads(first["params_json"])["model_params"]["C"] == 1
+    write_tuning_config(tmp_path, search={**search, "logreg": [10]})
+    second = tune.main(args)["rows"][-1]
+    assert second["run_id"] == first["run_id"]
+    assert json.loads(second["params_json"])["model_params"]["C"] == 10

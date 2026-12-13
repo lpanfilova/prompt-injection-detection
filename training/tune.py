@@ -79,7 +79,7 @@ from training.detector import save_sklearn_model
 from training.feature_selection import build_tuned_vectorizer, count_matrix, fold_matrices
 from training.logs import append_experiment, write_predictions
 from training.metrics import THRESHOLD_POLICY
-from training.model_card import git_sha
+from training.model_card import CARD_FILE, git_sha, read_model_card
 from training.select_best import rank
 
 DEFAULT_CONFIG = REPO_ROOT / "training" / "configs" / "tuning.yaml"
@@ -98,7 +98,7 @@ DEFAULT_SEARCH: dict[str, list] = {
     "max_features": [50_000, 200_000],
     "min_df": [2, 5],
 }
-"""The PLAN 7.1 search grid."""
+"""The PLAN 7.1 search grid with wider C ranges for LR and SVM."""
 
 GROUP_COLUMNS = ("group_id", "split_group", "group", "title", "benign_task")
 """Split-file columns that tie pairs together for grouping (never model inputs)."""
@@ -118,7 +118,7 @@ def load_tuning_config(path: str | Path) -> dict[str, Any]:
     Keys: ``base_config`` (the comparison config whose ``features``/``models``
     settings are reused), ``seed``, ``n_jobs``, ``data``, ``max_pairs``,
     ``folds``, ``top_k``, ``max_trials``, ``latency_sample``, ``top_ngrams``,
-    ``configs`` (optional fixed list), ``search`` and ``paths``
+    ``configs`` (optional fixed list), ``search``, opt-in ``extras`` search overrides, and ``paths``
     (``experiments``, ``results``, ``models``, ``runs``, ``top_ngrams``).
 
     Raises:
@@ -167,7 +167,7 @@ class Trial:
 
     Attributes:
         model: ``logreg``, ``nb`` or ``svm``.
-        features: ``word`` or ``char`` (a name in the config's ``features``).
+        features: a name in the config's ``features``, such as ``char`` or ``htmlstruct``.
         view: ``markdown`` or ``html``.
         augmentation: ``none`` or ``augmented``.
         max_features: columns kept (``None`` keeps all).
@@ -439,7 +439,7 @@ def log_trial_tensorboard(run_dir: Path, trial: Trial, cv_pr_auc: float, fold_sc
               "min_df": trial.min_df, trial.param: trial.value}
     metrics = {"hparam/cv_pr_auc": cv_pr_auc, "hparam/cv_pr_auc_std": float(np.std(fold_scores)),
                "hparam/fit_seconds": fit_seconds}
-    domains = {"model": list(CLASSICAL_MODELS), "features": ["word", "char"], "view": ["markdown", "html"],
+    domains = {"model": list(CLASSICAL_MODELS), "view": ["markdown", "html"],
                "augmentation": ["none", "augmented"]}
     experiment, start, end = hparams(values, metrics, domains)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -695,7 +695,10 @@ def refit_best(settings: dict[str, Any], split: SplitData, trials: list[Trial], 
     cv_tag = trial_tag(tag, settings["cv_max_pairs"])
     for name, (trial, cv_score) in best_trials(paths["experiments"], trials, cv_tag).items():
         run_id = f"{tag}-tuned-{name}"
-        if run_id in done and (paths["models"] / run_id / "model.joblib").is_file():
+        source_trial = trial.trial_id(cv_tag)
+        model_dir = paths["models"] / run_id
+        if (run_id in done and (model_dir / "model.joblib").is_file() and (model_dir / CARD_FILE).is_file()
+                and read_model_card(model_dir)["params"].get("source_trial") == source_trial):
             log(f"refit {run_id}: already done")
             continue
         train_df = split.train_augmented if trial.augmentation == "augmented" else split.train
@@ -714,11 +717,11 @@ def refit_best(settings: dict[str, Any], split: SplitData, trials: list[Trial], 
             scores=result.val_scores, threshold=result.threshold, texts=val_texts,
             pair_ids=split.val["pair_id"].tolist(), latencies_ms=latency_column,
         )
-        extra = {"source_trial": trial.trial_id(cv_tag), "folds": settings["folds"],
+        extra = {"source_trial": source_trial, "folds": settings["folds"],
                  "cv_max_pairs": settings["cv_max_pairs"]}
         row = refit_row(run_id, config, result, split, train_df, cv_score, latencies, extra)
         save_sklearn_model(
-            paths["models"] / run_id, pipeline, name=run_id, view=config.view, threshold=result.threshold,
+            model_dir, pipeline, name=run_id, view=config.view, threshold=result.threshold,
             threshold_policy=THRESHOLD_POLICY, train_manifest_sha=split.manifest_sha,
             val_metrics={**result.val_metrics, "p50_ms": row["p50_ms"], "p95_ms": row["p95_ms"]},
             params=json.loads(row["params_json"]),
@@ -730,7 +733,7 @@ def refit_best(settings: dict[str, Any], split: SplitData, trials: list[Trial], 
         append_experiment(paths["experiments"], row)
         rows.append(row)
         seconds[run_id] = round(perf_counter() - start, 2)
-        log(f"refit {run_id} ({trial.trial_id(cv_tag)}): recall@1%FPR={row['val_recall_at_1fpr']:.4f} "
+        log(f"refit {run_id} ({source_trial}): recall@1%FPR={row['val_recall_at_1fpr']:.4f} "
             f"PR-AUC={row['val_pr_auc']:.4f} cv={cv_score:.4f} fit={row['fit_seconds']:.1f}s "
             f"p95={row['p95_ms']}ms total={seconds[run_id]:.1f}s")
     return rows, seconds
@@ -864,7 +867,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         "tag without its -mp/-vp suffix, such as v1 or dev0)")
     parser.add_argument("--folds", type=int, help="GroupKFold folds (default 5)")
     parser.add_argument("--max-trials", type=int, help="random subset of grid points per configuration "
-                        "(seed 42; 0 = the full grid of 16)")
+                        "(seed 42; 0 = all trials in the configured grid)")
     parser.add_argument("--max-pairs", type=int, help="cap the training pairs for CV and refit (0 = all)")
     parser.add_argument("--cv-max-pairs", type=int, help="cross-validate on this many random training pairs "
                         "(seed 42) to save time and memory; the refit still uses every pair (0 = all)")

@@ -87,7 +87,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
     ``features`` and ``models`` (settings per name), and opt-in ``extras``.
 
     Raises:
-        ValueError: if the config has no grid and no baselines, or an unknown key.
+        ValueError: if the config offers no runs, or contains an unknown key.
     """
     config = yaml.safe_load(Path(path).read_text()) or {}
     known = {"seed", "n_jobs", "data", "max_pairs", "max_val_pairs", "latency_sample", "top_ngrams",

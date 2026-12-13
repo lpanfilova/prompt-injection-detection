@@ -246,6 +246,7 @@ def build_vectorizer(params: dict[str, Any], n_jobs: int = 1):
     ``vectorizer: tfidf`` gives a ``TfidfVectorizer`` (keeps a vocabulary, so the
     n-grams can be named); ``hashing`` gives :class:`ParallelHashingVectorizer`
     followed by a ``TfidfTransformer``. Both use ``sublinear_tf=True`` and L2.
+    ``html`` joins a raw-text feature block with parsed HTML features.
     """
     kind = params.get("vectorizer", "tfidf")
     ngrams = tuple(params.get("ngram_range", (1, 2)))

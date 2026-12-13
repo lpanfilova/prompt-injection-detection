@@ -11,11 +11,13 @@ def test_predictions_csv_columns_and_threshold(tmp_path):
     """predictions.csv has the contract columns, and prediction follows the threshold."""
     path = write_predictions(
         tmp_path / "predictions.csv", run_id="r", split="val", entry_ids=["a", "b"],
-        labels=[0, 1], scores=[0.2, 0.7], threshold=0.5, texts=["xx", "yyy"], pair_ids=["p", "p"],
+        labels=[0, 1], scores=[0.50000000001, 0.5000000001], threshold=0.5000000001,
+        texts=["xx", "yyy"], pair_ids=["p", "p"],
     )
     rows = list(csv.DictReader(path.open()))
     assert tuple(rows[0]) == PREDICTION_COLUMNS
     assert [r["prediction"] for r in rows] == ["0", "1"]
+    assert [float(r["score"]) for r in rows] == [0.50000000001, 0.5000000001]
     assert [r["n_chars"] for r in rows] == ["2", "3"]
 
 

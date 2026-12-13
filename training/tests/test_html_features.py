@@ -130,7 +130,7 @@ def test_combined_round_trip(tmp_path):
     pipeline = for_inference(result.pipeline)
     save_sklearn_model(tmp_path, pipeline, name="fixture", view="html",
                        threshold=result.threshold, threshold_policy=THRESHOLD_POLICY,
-                       val_metrics=result.val_metrics, train_manifest_sha="fixture")
+                       val_metrics=result.val_metrics, train_manifest_sha="fixture", params=config.params())
     detector = load_detector(tmp_path)
     texts = val_df["html"].tolist() + [""]
     np.testing.assert_allclose(detector.score(texts), pipeline.predict_proba(texts)[:, 1])
