@@ -90,6 +90,9 @@ def performance():
             return
         metadata = json.loads((folder / "run_metadata.json").read_text())
         split = metadata["evaluation_split"]
+        if metadata.get("has_leakage") is True:
+            st.warning("The evaluator detected data overlap. This diagnostic run cannot be used for performance reporting.")
+            return
         if split == "test" and not (
             metadata.get("is_final_test") is True
             and metadata.get("data_source") == "real"
@@ -127,9 +130,9 @@ def performance():
 
 
 @st.cache_data(ttl=300)
-def experiment_table(repo, revision):
+def experiment_table(repo, revision, filename):
     """Fetch the full comparison from the team model repository at a single revision."""
-    file = hf_hub_download(repo, "results/experiments.csv", revision=revision or None)
+    file = hf_hub_download(repo, filename, revision=revision or None)
     return pd.read_csv(file)
 
 
@@ -137,6 +140,7 @@ def experiments():
     """Filter completed validation experiments using the contract's categorical columns."""
     st.title("Experiments")
     local_csv = setting("EXPERIMENTS_CSV")
+    checkout_csv = ROOT / "training/results/experiments.csv"
     if local_csv:
         if not Path(local_csv).is_file():
             st.warning("The configured experiment table is missing.")
@@ -144,14 +148,18 @@ def experiments():
         table = pd.read_csv(local_csv)
     elif repo := setting("HF_MODEL_REPO"):
         try:
-            table = experiment_table(repo, setting("HF_RESULTS_REVISION"))
+            report = PurePosixPath(setting("HF_RESULTS_PATH") or "results/val")
+            table = experiment_table(repo, setting("HF_RESULTS_REVISION"), str(report.parent / "experiments.csv"))
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             st.info(
                 f"The published experiment table is unavailable ({type(exc).__name__})."
             )
-            return
-    elif (ROOT / "training/results/experiments.csv").is_file():
-        table = pd.read_csv(ROOT / "training/results/experiments.csv")
+            if not checkout_csv.is_file():
+                return
+            st.caption("Showing the experiment table from the app checkout.")
+            table = pd.read_csv(checkout_csv)
+    elif checkout_csv.is_file():
+        table = pd.read_csv(checkout_csv)
     else:
         st.info("Waiting for Person 2’s validation experiments.")
         return
