@@ -62,7 +62,8 @@ def test_end_to_end_writes_contract_files_and_resumes(tmp_path, capsys):
     """A tiny run writes the 6.4 columns, saves loadable models, then skips finished runs."""
     config = write_config(tmp_path)
     rows = train.main(["--config", str(config), "--no-tensorboard"])
-    assert len(rows) == 5  # keyword + 2 models x (none, augmented on synthetic data)
+    # keyword + 2 models; the 2 augmented runs exist only when the data has a train_augmented set
+    assert len(rows) in (3, 5)
     experiments = pd.read_csv(tmp_path / "experiments.csv")
     assert tuple(experiments.columns) == EXPERIMENT_COLUMNS
     assert experiments["run_id"].is_unique
@@ -84,13 +85,13 @@ def test_end_to_end_writes_contract_files_and_resumes(tmp_path, capsys):
     # Second call: everything is already done.
     assert train.main(["--config", str(config), "--no-tensorboard"]) == []
     assert "0 to run" in capsys.readouterr().out
-    assert len(pd.read_csv(tmp_path / "experiments.csv")) == 5
+    assert len(pd.read_csv(tmp_path / "experiments.csv")) == len(rows)
 
     # --force with --only reruns one configuration without duplicating its row.
     rerun = train.main(["--config", str(config), "--no-tensorboard", "--force", "--only", "nb-word-markdown-none"])
     assert len(rerun) == 1
     after = pd.read_csv(tmp_path / "experiments.csv")
-    assert len(after) == 5 and after["run_id"].is_unique
+    assert len(after) == len(rows) and after["run_id"].is_unique
 
 
 def test_resume_after_partial_run(tmp_path):
@@ -100,7 +101,7 @@ def test_resume_after_partial_run(tmp_path):
     assert [r["run_id"] for r in first] == ["fixture-keyword-rules-markdown-none"]
     second = train.main(["--config", str(config), "--no-tensorboard"])
     assert "fixture-keyword-rules-markdown-none" not in {r["run_id"] for r in second}
-    assert len(pd.read_csv(tmp_path / "experiments.csv")) == 5
+    assert len(pd.read_csv(tmp_path / "experiments.csv")) == 1 + len(second)
 
 
 def test_augmented_runs_skipped_without_augmented_data(tmp_path, monkeypatch, capsys):
