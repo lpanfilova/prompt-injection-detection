@@ -44,6 +44,9 @@ REQUIRED_COLUMNS = ("entry_id", "pair_id", "markdown", "html", "label")
 OPTIONAL_COLUMNS = ("domain", "attack_type", "augmentation", "source_entry_id")
 """Columns read when present (the last two only exist in ``train_augmented``)."""
 
+MARKDOWN_COLUMNS = ("entry_id", "pair_id", "markdown", "label")
+"""Required columns for Markdown-only training."""
+
 SPLIT_FILES = {"train": "train.parquet", "val": "val.parquet", "train_augmented": "train_augmented.parquet"}
 """File names inside a split folder. ``test.parquet`` is deliberately absent."""
 
@@ -87,16 +90,18 @@ def read_split(path: str | Path) -> pd.DataFrame:
     return normalize(frame)
 
 
-def normalize(frame: pd.DataFrame) -> pd.DataFrame:
+def normalize(frame: pd.DataFrame, *, markdown_only: bool = False) -> pd.DataFrame:
     """Coerce types, fill optional columns and drop anything outside the contract."""
     frame = frame.copy()
     for column in ("entry_id", "pair_id"):
         frame[column] = frame[column].astype(str)
-    for column in ("markdown", "html"):
-        frame[column] = frame[column].fillna("").astype(str)
+    frame["markdown"] = frame["markdown"].fillna("").astype(str)
     frame["label"] = frame["label"].astype(int)
-    frame["domain"] = frame.get("domain", pd.Series("", index=frame.index)).fillna("").astype(str)
     frame["attack_type"] = frame.get("attack_type", pd.Series("none", index=frame.index)).fillna("none").astype(str)
+    if markdown_only:
+        return frame[list(MARKDOWN_COLUMNS) + ["attack_type"]].reset_index(drop=True)
+    frame["html"] = frame["html"].fillna("").astype(str)
+    frame["domain"] = frame.get("domain", pd.Series("", index=frame.index)).fillna("").astype(str)
     keep = [c for c in REQUIRED_COLUMNS + OPTIONAL_COLUMNS if c in frame.columns]
     return frame[keep].reset_index(drop=True)
 
@@ -192,39 +197,94 @@ def _grouped_split(frame: pd.DataFrame, val_fraction: float, seed: int) -> tuple
     return frame.iloc[train_index].reset_index(drop=True), frame.iloc[val_index].reset_index(drop=True)
 
 
-def _load_fixture(seed: int) -> SplitData:
+def _load_fixture(seed: int, markdown_only: bool = False) -> SplitData:
     """Load ``data/fixtures/tiny.parquet``, or synthetic pages when it does not exist yet."""
     if FIXTURE.is_file():
         import pyarrow.parquet as pq
 
         names = pq.read_schema(FIXTURE).names
-        frame = pq.read_table(FIXTURE, columns=[c for c in names if c != "screenshot"]).to_pandas()
+        columns = [c for c in names if c in REQUIRED_COLUMNS + OPTIONAL_COLUMNS + ("split",)]
+        if markdown_only:
+            columns = [c for c in columns if c in MARKDOWN_COLUMNS + ("attack_type", "split")]
+        filters = [("split", "in", ["train", "val", "validation"])] if "split" in names else None
+        frame = pq.read_table(FIXTURE, columns=columns, filters=filters).to_pandas()
         if "split" in frame.columns:
-            train = normalize(frame[frame["split"] == "train"])
-            val = normalize(frame[frame["split"].isin(["val", "validation"])])
+            train = normalize(frame[frame["split"] == "train"], markdown_only=markdown_only)
+            val = normalize(frame[frame["split"].isin(["val", "validation"])], markdown_only=markdown_only)
         else:
-            train, val = _grouped_split(normalize(frame), 0.3, seed)
+            train, val = _grouped_split(normalize(frame, markdown_only=markdown_only), 0.3, seed)
         return SplitData(train, val, None, "fixture", str(FIXTURE), file_sha256(FIXTURE))
     train, val = _grouped_split(synthetic_frame(seed=seed), 0.3, seed)
+    if markdown_only:
+        return SplitData(normalize(train, markdown_only=True), normalize(val, markdown_only=True), None,
+                         "fixture", "synthetic (generated)", "synthetic")
     return SplitData(train, val, synthetic_augmented(train), "fixture", "synthetic (generated)", "synthetic")
 
 
-def _load_local(folder: Path) -> SplitData:
+def _read_markdown_split(path: Path, max_pairs: int, seed: int) -> tuple[pd.DataFrame, bool]:
+    """Read Markdown in bounded batches when a pair cap excludes source rows."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    with pq.ParquetFile(path) as source:
+        schema = source.schema_arrow
+        missing = [column for column in MARKDOWN_COLUMNS if column not in schema.names]
+        if missing:
+            raise ValueError(f"{path} is missing columns {missing}")
+        columns = list(MARKDOWN_COLUMNS)
+        if "attack_type" in schema.names:
+            columns.append("attack_type")
+        if max_pairs:
+            pairs = source.read(columns=["pair_id"], use_threads=False).to_pandas()
+            if pairs["pair_id"].nunique() > max_pairs:
+                chosen = sample_pairs(pairs, max_pairs, seed)["pair_id"].unique()
+                selected = pa.array(chosen, type=schema.field("pair_id").type)
+                batches = (
+                    batch.filter(pc.is_in(batch.column("pair_id"), value_set=selected))
+                    for batch in source.iter_batches(batch_size=512, columns=columns, use_threads=False)
+                )
+                return normalize(pa.Table.from_batches(batches).to_pandas(), markdown_only=True), True
+        return normalize(source.read(columns=columns, use_threads=False).to_pandas(), markdown_only=True), False
+
+
+def _load_markdown_files(
+    train_path: Path, val_path: Path, manifest: Path | None, tag: str, source: str,
+    max_pairs: int, seed: int,
+) -> SplitData:
+    """Load only original Markdown views and retain the source provenance."""
+    train, capped = _read_markdown_split(train_path, max_pairs, seed)
+    val, _ = _read_markdown_split(val_path, 0, seed)
+    if capped:
+        tag = f"{tag}-mp{max_pairs}"
+    return SplitData(train, val, None, tag, source, file_sha256(manifest or train_path))
+
+
+def _load_local(
+    folder: Path, *, markdown_only: bool = False, max_pairs: int = 0, seed: int = 42,
+) -> SplitData:
     """Load ``train``/``val`` (and ``train_augmented`` if present) from a local folder."""
     paths = {name: folder / file for name, file in SPLIT_FILES.items()}
-    augmented = read_split(paths["train_augmented"]) if paths["train_augmented"].is_file() else None
     manifest = folder / "manifest.json"
-    sha = file_sha256(manifest if manifest.is_file() else paths["train"])
+    manifest = manifest if manifest.is_file() else None
+    if markdown_only:
+        return _load_markdown_files(paths["train"], paths["val"], manifest, folder.name, str(folder),
+                                    max_pairs, seed)
+    augmented = read_split(paths["train_augmented"]) if paths["train_augmented"].is_file() else None
+    sha = file_sha256(manifest or paths["train"])
     return SplitData(read_split(paths["train"]), read_split(paths["val"]), augmented,
                      folder.name, str(folder), sha)
 
 
-def _load_hub(prefix: str) -> SplitData:
-    """Download ``<prefix>/{train,val,train_augmented}.parquet`` from ``HF_DATA_REPO``."""
+def _load_hub(
+    prefix: str, *, repo: str | None = None, markdown_only: bool = False, max_pairs: int = 0,
+    seed: int = 42,
+) -> SplitData:
+    """Download split files from the specified dataset repo or ``HF_DATA_REPO``."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError
 
-    repo = os.environ.get("HF_DATA_REPO")
+    repo = repo or os.environ.get("HF_DATA_REPO")
     if not repo:
         raise SystemExit(f"--data {prefix} needs HF_DATA_REPO (set it in .env)")
     token = os.environ.get("HF_TOKEN") or None
@@ -239,45 +299,64 @@ def _load_hub(prefix: str) -> SplitData:
     train, val = fetch(SPLIT_FILES["train"]), fetch(SPLIT_FILES["val"])
     if train is None or val is None:
         raise SystemExit(f"{repo}/{prefix} has no train.parquet/val.parquet yet")
-    augmented = fetch(SPLIT_FILES["train_augmented"])
     manifest = fetch("manifest.json")
+    tag = prefix.rstrip("/").split("/")[-1]
+    source = f"hf://datasets/{repo}/{prefix}"
+    if markdown_only:
+        return _load_markdown_files(train, val, manifest, tag, source, max_pairs, seed)
+    augmented = fetch(SPLIT_FILES["train_augmented"])
     return SplitData(
         read_split(train), read_split(val), read_split(augmented) if augmented else None,
-        prefix.rstrip("/").split("/")[-1], f"hf://datasets/{repo}/{prefix}",
+        tag, source,
         file_sha256(manifest or train),
     )
 
 
-def load_splits(data: str = "auto", max_pairs: int = 0, max_val_pairs: int = 0, seed: int = 42) -> SplitData:
+def load_splits(
+    data: str = "auto", max_pairs: int = 0, max_val_pairs: int = 0, seed: int = 42,
+    *, markdown_only: bool = False,
+) -> SplitData:
     """Load train, validation and (if present) augmented training data.
 
     Args:
-        data: ``auto``, ``fixture``, ``dev``, a local folder, or ``splits/<name>``.
+        data: ``auto``, ``fixture``, ``dev``, a local folder, ``splits/<name>`` or
+            ``hf://datasets/<owner>/<repo>/<split-folder>``.
         max_pairs: cap the training pairs (0 = all). The augmented set keeps the same pairs.
         max_val_pairs: cap the validation pairs (0 = all; use only for quick checks).
         seed: seed for sampling pairs.
+        markdown_only: project Markdown and page identifiers, labels and optional attack type.
+            Skip augmented files and apply the training cap before materializing Markdown.
 
     Returns:
         A :class:`SplitData`. Its ``tag`` gets ``-mp<N>`` when ``max_pairs`` cuts the data.
     """
+    options = {"markdown_only": markdown_only, "max_pairs": max_pairs, "seed": seed}
     if data == "auto":
         if (DEFAULT_LOCAL / SPLIT_FILES["train"]).is_file():
-            split = _load_local(DEFAULT_LOCAL)
+            split = _load_local(DEFAULT_LOCAL, **options)
         elif os.environ.get("HF_DATA_REPO"):
-            split = _load_hub("splits/v1")
+            split = _load_hub("splits/v1", **options)
         else:
             raise SystemExit("No data found: pass --data dev, --data fixture, a folder, or splits/<name>")
     elif data == "fixture":
-        split = _load_fixture(seed)
+        split = _load_fixture(seed, markdown_only=markdown_only)
     elif data == "dev":
+        if markdown_only:
+            raise ValueError("Markdown-only training requires a prepared split or the fixture")
         from training.dev_data import load_dev_splits
 
         train, val, path = load_dev_splits(seed=seed)
         split = SplitData(train, val, None, "dev0", f"BrowseSafe++ file 0 ({path.name})", file_sha256(path))
     elif data.startswith("splits/"):
-        split = _load_hub(data)
+        split = _load_hub(data, **options)
+    elif data.startswith("hf://datasets/"):
+        parts = data.removeprefix("hf://datasets/").split("/", 2)
+        if len(parts) != 3 or not all(parts):
+            raise ValueError("Expected hf://datasets/<owner>/<repo>/<split-folder>")
+        owner, repo, prefix = parts
+        split = _load_hub(prefix.rstrip("/"), repo=f"{owner}/{repo}", **options)
     else:
-        split = _load_local(Path(data))
+        split = _load_local(Path(data), **options)
 
     n_pairs = split.train["pair_id"].nunique()
     split.train = sample_pairs(split.train, max_pairs, seed)
