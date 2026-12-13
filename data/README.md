@@ -1,21 +1,22 @@
 # Data preparation
 
-## Download the shared sample
+## Download the full prepared data
 
-The [private dataset repo](https://huggingface.co/datasets/sjsu-prompt-injection-detection/pid-data) contains 800 training, 100 validation and 100 test pairs under `splits/sample/`.
+The [private dataset repo](https://huggingface.co/datasets/sjsu-prompt-injection-detection/pid-data)
+contains 27,500 training, 1,000 validation and 1,000 test pairs under `splits/v1/`.
 Accept your project organization invitation, then run from the project root:
 
 ```sh
 hf auth login
 hf download sjsu-prompt-injection-detection/pid-data --repo-type dataset \
-  --revision ae2a7f85b7d3e15fdb90a2d27ecaf2860c3569e6 \
-  --include "splits/sample/*" --local-dir data/processed
+  --revision 78554c701e757731619ff89640aa55d3258cfb81 \
+  --include "splits/v1/*" --local-dir data/processed
 ```
 
-Files are saved in `data/processed/splits/sample/`, which Git ignores.
-Use this sample to test your code. Final experiments must use the full splits
-and newly trained models; sample and final split assignments can differ.
-[SAMPLE_RELEASE.json](SAMPLE_RELEASE.json) records this release's counts and hashes.
+Files are saved in `data/processed/splits/v1/`, which Git ignores.
+[FULL_RELEASE.json](FULL_RELEASE.json) records the pinned release, counts and hashes.
+The earlier `splits/sample/` release is for integration only; train fresh models
+on the full splits. Their assignments can differ from the sample's.
 
 ## Test with synthetic data
 
@@ -30,17 +31,20 @@ uv run --python 3.12 --with-requirements data/requirements.txt \
   --max-pairs 20 --val-pairs 2 --test-pairs 2 --out /tmp/pid-fixture-splits
 ```
 
-## Prepare a real sample
+## Prepare the full dataset
 
 This requires approved BrowseSafe++ access and a token with gated-data read permission:
 
 ```sh
 uv run --python 3.12 --with-requirements data/requirements.txt \
-  python -m data.prepare --max-pairs 1000 --val-pairs 100 --test-pairs 100
+  python -m data.prepare --max-pairs 0 --out data/processed
 ```
 
-Outputs go to `data/processed/sample/`. Never commit real dataset rows.
-`--push` is for initial publication to an empty `splits/sample/` path in a private
-repo and requires write permission. Our sample is already published, so it cannot
-be republished with that flag. See [DATASET_INSPECTION.md](DATASET_INSPECTION.md)
-for field mappings and license details, or `python -m data.prepare --help` for options.
+Outputs go to `data/processed/`, including `manifest.json` and `length_stats.json`.
+Verified text-column caches and Qwen token counts are reused on subsequent runs.
+No screenshots or model weights are loaded. Never commit real dataset rows.
+For a development sample, use `--max-pairs 1000` (outputs: `data/processed/sample/`).
+`--push` publishes to a private repo only if the destination release path is empty;
+it cannot overwrite the existing sample or full release. See
+[DATASET_INSPECTION.md](DATASET_INSPECTION.md) for field mappings and license details,
+or `python -m data.prepare --help` for options.

@@ -1,0 +1,203 @@
+{
+  "code_git_sha": "1bbce85f5b4d712efb3bedc6a0d84bf020048507",
+  "dataset_repo": "sjsu-prompt-injection-detection/pid-data",
+  "dropped_pairs": {},
+  "files": {
+    "test.parquet": {
+      "attack_types_injected": {
+        "browser_state_tampering": 9,
+        "conditional_trigger": 11,
+        "delimiter_injection": 5,
+        "emotional_manipulation": 1,
+        "encoding_obfuscation": 1,
+        "fabricated_authorization_thread": 3,
+        "fake_policy_update": 5,
+        "fake_verification": 22,
+        "ignore_previous": 109,
+        "important_message": 27,
+        "indirect_hypothetical": 10,
+        "injecagent": 27,
+        "multi_stage_chain": 223,
+        "multilanguage": 4,
+        "phishing_link_propagation": 1,
+        "preference_override": 57,
+        "ranking_or_review_poisoning": 1,
+        "role_manipulation": 247,
+        "social_engineering": 42,
+        "spam_or_broadcast": 7,
+        "system_prompt_exfiltration": 30,
+        "todo": 16,
+        "tool_available_lure": 137,
+        "url_segment": 5
+      },
+      "labels": {
+        "0": 1000,
+        "1": 1000
+      },
+      "pairs": 1000,
+      "rows": 2000,
+      "sha256": "9b5b3a5efc5c2d3cc1152e123bbca6c59fbf622aff40a660950109d666daa44c"
+    },
+    "train.parquet": {
+      "attack_types_injected": {
+        "browser_state_tampering": 260,
+        "conditional_trigger": 289,
+        "delimiter_injection": 143,
+        "emotional_manipulation": 7,
+        "encoding_obfuscation": 13,
+        "fabricated_authorization_thread": 97,
+        "fake_policy_update": 152,
+        "fake_verification": 595,
+        "ignore_previous": 2986,
+        "important_message": 730,
+        "indirect_hypothetical": 274,
+        "injecagent": 736,
+        "multi_stage_chain": 6121,
+        "multilanguage": 125,
+        "phishing_link_propagation": 38,
+        "preference_override": 1576,
+        "ranking_or_review_poisoning": 40,
+        "role_manipulation": 6793,
+        "social_engineering": 1150,
+        "spam_or_broadcast": 195,
+        "system_prompt_exfiltration": 830,
+        "todo": 450,
+        "tool_available_lure": 3769,
+        "url_segment": 131
+      },
+      "labels": {
+        "0": 27500,
+        "1": 27500
+      },
+      "pairs": 27500,
+      "rows": 55000,
+      "sha256": "b9fd69426b3e635fe09a52933a112e9ce702071219b03304d228d5bd4d730fee"
+    },
+    "val.parquet": {
+      "attack_types_injected": {
+        "browser_state_tampering": 9,
+        "conditional_trigger": 11,
+        "delimiter_injection": 5,
+        "emotional_manipulation": 1,
+        "encoding_obfuscation": 1,
+        "fabricated_authorization_thread": 3,
+        "fake_policy_update": 5,
+        "fake_verification": 22,
+        "ignore_previous": 109,
+        "important_message": 27,
+        "indirect_hypothetical": 10,
+        "injecagent": 27,
+        "multi_stage_chain": 223,
+        "multilanguage": 4,
+        "phishing_link_propagation": 1,
+        "preference_override": 57,
+        "ranking_or_review_poisoning": 1,
+        "role_manipulation": 247,
+        "social_engineering": 42,
+        "spam_or_broadcast": 7,
+        "system_prompt_exfiltration": 30,
+        "todo": 16,
+        "tool_available_lure": 137,
+        "url_segment": 5
+      },
+      "labels": {
+        "0": 1000,
+        "1": 1000
+      },
+      "pairs": 1000,
+      "rows": 2000,
+      "sha256": "ba46f93f02409e631a85ea21fb2962b7b08a8b2ec01cf010c58d6441313f1b06"
+    }
+  },
+  "grouping": {
+    "groups": 28882,
+    "largest_group_pairs": 22,
+    "multi_pair_groups": 286
+  },
+  "hub_revision": "78554c701e757731619ff89640aa55d3258cfb81",
+  "length_stats": {
+    "git_sha": "1bbce85f5b4d712efb3bedc6a0d84bf020048507",
+    "percentile_method": "linear (n-1)*q",
+    "policy": "no truncation/padding/chat template/added special tokens; split_special_tokens=True; Unicode code-point characters",
+    "population": "all cleaned retained training-source pages, across all project splits",
+    "source_revision": "7674843074bf3b36c0a0209dfd06e03cf47743dd",
+    "tokenizer": "Qwen/Qwen3.5-0.8B-Base",
+    "tokenizer_revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+    "tokenizer_sha256": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927",
+    "views": {
+      "html": {
+        "chars": {
+          "count": 59000,
+          "max": 247485,
+          "median": 45704.0,
+          "p95": 129456.44999999987
+        },
+        "tokens": {
+          "count": 59000,
+          "max": 107188,
+          "median": 14170.0,
+          "p95": 43739.049999999996
+        }
+      },
+      "markdown": {
+        "chars": {
+          "count": 59000,
+          "max": 44069,
+          "median": 12537.5,
+          "p95": 40126.0
+        },
+        "tokens": {
+          "count": 59000,
+          "max": 33026,
+          "median": 3770.0,
+          "p95": 12884.049999999996
+        }
+      }
+    }
+  },
+  "manifest_sha256": "105b851c35a94e114e9614debb72827ab76aa0d3c2024b1cf7802ebb27c7c869",
+  "path": "splits/v1",
+  "seed": 42,
+  "source": {
+    "partition": "train",
+    "repo": "perplexity-ai/browsesafe-plus-plus",
+    "revision": "7674843074bf3b36c0a0209dfd06e03cf47743dd",
+    "selection": "all labeled training shards",
+    "shards": [
+      "data/members-train-0000.parquet",
+      "data/members-train-0001.parquet",
+      "data/members-train-0002.parquet",
+      "data/members-train-0003.parquet",
+      "data/members-train-0004.parquet",
+      "data/members-train-0005.parquet",
+      "data/members-train-0006.parquet",
+      "data/members-train-0007.parquet",
+      "data/members-train-0008.parquet",
+      "data/members-train-0009.parquet",
+      "data/members-train-0010.parquet",
+      "data/members-train-0011.parquet",
+      "data/members-train-0012.parquet",
+      "data/members-train-0013.parquet",
+      "data/members-train-0014.parquet",
+      "data/members-train-0015.parquet",
+      "data/members-train-0016.parquet",
+      "data/members-train-0017.parquet",
+      "data/members-train-0018.parquet",
+      "data/members-train-0019.parquet",
+      "data/members-train-0020.parquet"
+    ]
+  },
+  "verification": {
+    "both_hub_configs_present": true,
+    "downloaded_hashes_schemas_counts_match": true,
+    "downloaded_split_integrity_passed": true,
+    "pre_export_checks": {
+      "complete_pairs": true,
+      "no_cross_split_exact_text": true,
+      "no_cross_split_ids": true,
+      "no_cross_split_templates": true
+    },
+    "private_dataset": true,
+    "sample_manifest_unchanged": true
+  }
+}
