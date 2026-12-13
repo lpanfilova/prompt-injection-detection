@@ -117,7 +117,7 @@ def append_experiment(path: str | Path, row: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not path.exists() or path.stat().st_size == 0
     with path.open("a", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=EXPERIMENT_COLUMNS)
+        writer = csv.DictWriter(handle, fieldnames=EXPERIMENT_COLUMNS, lineterminator="\n")
         if is_new:
             writer.writeheader()
         writer.writerow({key: ("" if value is None else value) for key, value in row.items()})
