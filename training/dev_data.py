@@ -136,7 +136,7 @@ def load_dev_splits(
     from sklearn.model_selection import GroupShuffleSplit
 
     path = fetch_file0(cache_path)
-    frame = map_columns(pd.read_parquet(path))
+    frame = map_columns(pd.read_parquet(path, columns=list(SOURCE_COLUMNS)))
     groups = split_groups(frame)
     splitter = GroupShuffleSplit(n_splits=1, test_size=val_fraction, random_state=seed)
     train_index, val_index = next(splitter.split(frame, groups=groups))

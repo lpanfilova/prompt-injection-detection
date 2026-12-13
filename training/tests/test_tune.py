@@ -109,10 +109,10 @@ def test_column_selector_max_features_keeps_most_frequent():
 
 
 def test_expand_trials_full_grid_and_random_subset():
-    """The PLAN grid gives 16 trials per configuration; max_trials samples a stable subset."""
+    """The wider LR grid gives 24 trials; max_trials samples a stable subset."""
     full = tune.expand_trials(["logreg-char-html-none"], tune.DEFAULT_SEARCH)
-    assert len(full) == 16 and len({t.trial_id("v1") for t in full}) == 16
-    assert {t.value for t in full} == {0.1, 1, 10, 100}
+    assert len(full) == 24 and len({t.trial_id("v1") for t in full}) == 24
+    assert {t.value for t in full} == {0.1, 1, 10, 100, 300, 1000}
     some = tune.expand_trials(["nb-word-markdown-none"], tune.DEFAULT_SEARCH, max_trials=5)
     again = tune.expand_trials(["nb-word-markdown-none"], tune.DEFAULT_SEARCH, max_trials=5)
     assert len(some) == 5 and some == again

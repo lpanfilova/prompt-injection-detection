@@ -36,8 +36,34 @@ features:
     analyzer: char_wb
     ngram_range: [3, 5]
     n_features: 1048576     # 2^20 buckets
+  htmlbase: &ablation_char  # same raw character block as the previous tuned LR
+    vectorizer: hashing
+    analyzer: char_wb
+    ngram_range: [3, 5]
+    n_features: 1048576
+    selection: column_selector
+    min_df: 5
+    max_features: 50000
+  htmlwide: *ablation_char
+  htmlstruct: &ablation_structure
+    vectorizer: html
+    raw: *ablation_char
+  htmlhidden: &ablation_hidden
+    <<: *ablation_structure
+    content: {hidden: true}
+  htmlcombined:
+    <<: *ablation_hidden
+    content: {hidden: true, visible: true}
 
 models:
   logreg: {C: 1.0, max_iter: 2000}            # class_weight="balanced" is always on
   nb: {alpha: 0.1}
   svm: {C: 0.1, calibration_folds: 3, max_iter: 5000}   # LinearSVC + Platt scaling, folds grouped by pair
+
+# Opt in with --extras. The historical grid above still expands to 24 + 2 runs.
+extras:
+  - {model: logreg, features: htmlbase, view: html, model_params: {C: 100}}
+  - {model: logreg, features: htmlwide, view: html, model_params: {C: 100}}
+  - {model: logreg, features: htmlstruct, view: html, model_params: {C: 100}}
+  - {model: logreg, features: htmlhidden, view: html, model_params: {C: 100}}
+  - {model: logreg, features: htmlcombined, view: html, model_params: {C: 100}}
