@@ -114,4 +114,4 @@ jobs:
           # per-page predictions and local training diagnostics.
           .venv/bin/python -m infra.pipeline_artifacts --add-models training/artifacts/models "$RUNNER_TEMP/publish"
           .venv/bin/hf upload "$HF_MODEL_REPO" "$RUNNER_TEMP/publish" . --repo-type model
-          echo "[View TensorBoard](https://huggingface.co/$HF_MODEL_REPO/tfevents)" >> "$GITHUB_STEP_SUMMARY"
+          echo "[View TensorBoard](https://huggingface.co/$HF_MODEL_REPO/tensorboard)" >> "$GITHUB_STEP_SUMMARY"
