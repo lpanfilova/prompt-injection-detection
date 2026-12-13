@@ -21,7 +21,7 @@ jobs:
           uv venv --python 3.12
           # Qwen's model tests skip when torch is absent. Use the train-time
           # classical pins so the PR check can run on CPU in five minutes.
-          grep -Ev '^(torch|transformers)==' training/requirements.txt > "$RUNNER_TEMP/classical.txt"
+          grep -Ev '^(torch|transformers|laya|vegaml)==' training/requirements.txt > "$RUNNER_TEMP/classical.txt"
           uv pip install -r "$RUNNER_TEMP/classical.txt" -r data/requirements-inspection.txt
           if test -f app/requirements.txt; then uv pip install -r app/requirements.txt; fi
       - name: Test on synthetic pages

@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       max_pairs:
-        description: Training pair cap (0 for all)
+        description: Classical training pair cap (0 for all)
         type: string
         default: "0"
       configs:
@@ -113,5 +113,17 @@ jobs:
           # Add only deployment files from freshly trained models. Exclude
           # per-page predictions and local training diagnostics.
           .venv/bin/python -m infra.pipeline_artifacts --add-models training/artifacts/models "$RUNNER_TEMP/publish"
+          # Keep each run and attempt reproducible. Only combined runs update the
+          # shared comparison; a single-family run cannot replace its results.
+          archive="$RUNNER_TEMP/publish/results/by-run/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$archive"
+          for entry in val experiments.csv; do
+            if [[ "$CONFIGS" == classical-and-qwen ]]; then
+              cp -R "$RUNNER_TEMP/publish/results/$entry" "$archive/$entry"
+            else
+              mv "$RUNNER_TEMP/publish/results/$entry" "$archive/$entry"
+            fi
+          done
+          echo "Published report: results/by-run/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/val" >> "$GITHUB_STEP_SUMMARY"
           .venv/bin/hf upload "$HF_MODEL_REPO" "$RUNNER_TEMP/publish" . --repo-type model
           echo "[View TensorBoard](https://huggingface.co/$HF_MODEL_REPO/tensorboard)" >> "$GITHUB_STEP_SUMMARY"
