@@ -172,3 +172,53 @@ python -m training.laya_baseline --help
 **Resumable:** every scored page is appended to the cache right away. Rerunning the same command reuses it, and a run id that already has an `experiments.csv` row is skipped unless `--force` is given. The test split is never read and nothing is uploaded.
 
 Results and the recommendation for the app are in [`results/laya_baseline.md`](results/laya_baseline.md).
+
+# Frozen Qwen features (P2-06)
+
+`python -m training.qwen_embed` runs the frozen **Qwen3.5-0.8B-Base** (revision `dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68`) over every sampled page and saves two last-layer vectors per page (PLAN 7.2): the state at the final token (an appended end-of-text token, as in the pilot's run C) and the mean over all real tokens. The head (P2-07) trains on them without the GPU.
+
+- **Input policy `clip`:** a page longer than 4,095 tokens keeps its first 2,047 and last 2,048 tokens, then gets EOS (4,096 in all). This is the same code the detector runs at inference (`QwenEncoder.tokenize`). `--policy windows` raises `NotImplementedError`.
+- **Sample:** the first `--train-pairs` pairs of a seed-42 shuffle of the training pair ids (the same pairs `train.py --max-pairs N` picks; both pages of each pair), plus every validation and test page. Test pages are only turned into features; nothing is fitted or scored on them here.
+- **Resumable:** pages are encoded in chunks of 64; each finished chunk is one shard file written atomically. Rerunning the same command skips pages already in a shard (same `entry_id` and same text hash), so Ctrl-C, `kill` or a crash loses at most one chunk. Training pairs are processed in shuffle order, so a run stopped early holds a smaller `--train-pairs` sample.
+- **Speed:** pages in a chunk are sorted by length and batched by a token budget (`--batch-tokens`, `--max-batch`); a GPU out-of-memory error halves the budget and retries. Progress lines show pages/hour, tokens/second and the ETA, and `timing.json` records the first-100-page time.
+
+## Overnight command
+
+Run it from the repository root once Person 1's `splits/v1` exist (in `data/processed/` or the dataset repo). `caffeinate -i` keeps the Mac awake. The order `val,test,train` finishes the fixed splits first (about 2.4 h for 4,000 pages); training pairs then accumulate in seed-42 shuffle order, so stopping the run at any point leaves a clean, smaller `--train-pairs` sample.
+
+```sh
+caffeinate -i .venv/bin/python -m training.qwen_embed --data auto --splits val,test,train \
+  --train-pairs 2000 --policy clip --max-tokens 4096 --view markdown --dtype fp16 \
+  --out training/artifacts/qwen_features 2>&1 | tee -a training/artifacts/qwen_embed.log
+```
+
+- **To resume** after Ctrl-C, a crash or a reboot, run exactly the same command again.
+- **To shrink the sample** while it runs, stop it and rerun with a smaller `--train-pairs`; finished pages are kept, and the pairs done so far are the first ones of the same shuffle.
+- **To upload** (only to the private dataset repo named by `HF_DATA_REPO`, which must already exist), add `--push` to the same command once it has finished; it uploads `qwen.json`, `timing.json`, `index.parquet`, `last/` and `mean/` to `features/qwen/v1/clip4096-markdown/`. It refuses a public repo and the temporary `dev` data. Never commit the features.
+
+## Outputs and loader
+
+`training/artifacts/qwen_features/<tag>/clip4096-markdown/` (git-ignored) holds `qwen.json` (model, revision, clip rule, dtype, data hashes, git commit), `timing.json`, `progress.log`, `shards/<split>/shard-*.parquet`, `index.parquet` and `last/<split>.parquet`, `mean/<split>.parquet`. The index schema is in the docstring of `training/qwen_features.py`.
+
+```python
+from training.qwen_features import load_features, load_feature_frame
+X, y, ids = load_features("training/artifacts/qwen_features/v1/clip4096-markdown", "train", kind="last")  # or "mean"
+meta, X = load_feature_frame(run_dir, "val", "last")   # adds pair_id, n_tokens, truncated
+```
+
+`python -m training.qwen_features --dir <run folder> --probe` prints the page counts and fits an untuned logistic regression on the training pages (grouped by pair) as a sanity check.
+
+## Measured on the development set (BrowseSafe++ file 0, Markdown, 4,096 tokens)
+
+Apple M1 Pro (32 GB), MPS, fp16, `--batch-tokens 16384 --max-batch 16`, two sessions of 100 training pages each (the second resumed the first):
+
+| Session | Seconds for 100 pages | Pages/hour | Tokens/second | Mean tokens/page | Peak GPU memory | Peak RSS |
+|---|---|---|---|---|---|---|
+| 1 | 217 | 1,656 | 1,193 | 2,593 | 6.4 GB | 4.6 GB |
+| 2 | 207 | 1,735 | 1,202 | 2,494 | 6.4 GB | 4.6 GB |
+
+- 32.5% of pages were clipped (median page: 2,690 tokens).
+- fp16 against fp32 on 20 pages (batch size 1): the largest cosine distance was 5.0e-6 for final-token features and 2.4e-7 for mean features, with no non-finite values. bf16 was worse (3.0e-4) and is not used.
+- transformers falls back to its reference PyTorch kernels for the gated delta-rule layers on MPS, which caps the speed.
+- At about 1,700 pages/hour, val + test (4,000 pages) take about 2.4 h, and each 1,000 training pairs (2,000 pages) adds about 1.2 h.
+- Sanity check: an untuned logistic regression on the final-token features of these 200 pages, split 140/60 by pair, reached a held-out PR-AUC of 0.78 (mean features: 0.79). It only shows that the features carry signal; it is not a result.

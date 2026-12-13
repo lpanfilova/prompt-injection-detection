@@ -78,85 +78,184 @@ def default_device() -> str:
     return "cpu"
 
 
+DTYPES = ("auto", "fp16", "bf16", "fp32")
+"""Compute dtypes :class:`QwenEncoder` accepts; ``auto`` = fp16 on CUDA/MPS, fp32 on CPU."""
+
+POOLINGS = ("last", "mean")
+"""Feature types: the final (end-of-text) token's state, or the mean over all page tokens."""
+
+
+def resolve_dtype(dtype: str, device: str) -> str:
+    """Turn ``auto`` into a concrete dtype name for ``device`` (``fp16`` on CUDA/MPS, else ``fp32``)."""
+    if dtype not in DTYPES:
+        raise ValueError(f"dtype must be one of {DTYPES}, not {dtype!r}")
+    if dtype == "auto":
+        return "fp16" if device in ("cuda", "mps") else "fp32"
+    return dtype
+
+
 class QwenEncoder:
     """Frozen Qwen backbone that maps pages to one feature vector each.
 
-    The model is downloaded at the pinned ``revision`` the first time
-    :meth:`encode` is called, not when the encoder is created.
+    The model is downloaded at the pinned ``revision`` the first time it is
+    needed (:meth:`tokenize` loads only the tokenizer), not when the encoder is
+    created. Work is split in two steps so callers can sort pages by length
+    before batching: :meth:`tokenize` cuts a page to ``max_tokens`` with the
+    ``clip`` policy, and :meth:`forward` runs one padded batch and returns both
+    poolings. :meth:`encode` chains them, as ``training.detector`` needs.
+
+    Padding is on the right and the final-token vector is read at each row's
+    last real position (the appended end-of-text token), exactly as in the
+    pilot's run C. Mean pooling averages the states of all real tokens
+    (page tokens plus the end-of-text token), never padding.
 
     Attributes:
         config: the ``qwen.json`` settings.
         device: torch device string.
+        dtype: ``auto``, ``fp16``, ``bf16`` or ``fp32`` (resolved when the model loads).
         last_truncated: per-page cut flags from the latest :meth:`encode` call.
         last_n_tokens: per-page token counts from the latest :meth:`encode` call.
     """
 
-    def __init__(self, config: dict[str, Any], device: str | None = None):
-        """Store the settings; the model itself loads lazily.
+    def __init__(self, config: dict[str, Any], device: str | None = None, dtype: str = "auto"):
+        """Store the settings; the tokenizer and model load lazily.
 
         Args:
             config: ``qwen.json`` contents.
             device: ``"cuda"``, ``"mps"`` or ``"cpu"``; picked automatically if omitted.
+            dtype: compute dtype, see :data:`DTYPES`.
         """
         if config.get("policy", "clip") != "clip":
             raise NotImplementedError(f"Input policy {config['policy']!r} is not implemented")
+        if dtype not in DTYPES:
+            raise ValueError(f"dtype must be one of {DTYPES}, not {dtype!r}")
         self.config = {**DEFAULT_QWEN_CONFIG, **config}
         self.device = device
+        self.dtype = dtype
         self._model = None
         self._tokenizer = None
+        self.hidden_size: int | None = None
         self.last_truncated: list[bool] = []
         self.last_n_tokens: list[int] = []
+
+    def _load_tokenizer(self) -> None:
+        """Load the tokenizer at the pinned revision (cheap; no model weights)."""
+        from transformers import AutoTokenizer
+
+        name, revision = self.config["base_model"], self.config["revision"]
+        self._tokenizer = AutoTokenizer.from_pretrained(name, revision=revision)
 
     def _load(self) -> None:
         """Download (if needed) and load the tokenizer and backbone at the pinned revision."""
         import torch
-        from transformers import AutoModel, AutoTokenizer
+        from transformers import AutoModel
 
+        if self._tokenizer is None:
+            self._load_tokenizer()
         self.device = self.device or default_device()
+        self.dtype = resolve_dtype(self.dtype, self.device)
+        torch_dtype = {"fp16": torch.float16, "bf16": torch.bfloat16, "fp32": torch.float32}[self.dtype]
         name, revision = self.config["base_model"], self.config["revision"]
-        self._tokenizer = AutoTokenizer.from_pretrained(name, revision=revision)
-        dtype = torch.float16 if self.device in ("cuda", "mps") else torch.float32
-        model = AutoModel.from_pretrained(name, revision=revision, dtype=dtype)
+        model = AutoModel.from_pretrained(name, revision=revision, dtype=torch_dtype)
         # Multimodal checkpoints wrap the text model; use the language backbone only.
         backbone = getattr(getattr(model, "model", model), "language_model", None)
         if backbone is None:
             backbone = getattr(model, "language_model", model)
         self._model = backbone.eval().requires_grad_(False).to(self.device)
+        self.hidden_size = int(self._model.config.hidden_size)
 
-    def encode(self, texts: list[str], batch_size: int = 1) -> np.ndarray:
-        """Return a ``(len(texts), hidden_size)`` float32 array of page features.
+    @property
+    def eos_ids(self) -> list[int]:
+        """The token(s) appended to every page: ``[eos]`` when ``append_eos`` is set, else ``[]``."""
+        if self._tokenizer is None:
+            self._load_tokenizer()
+        return [self._tokenizer.eos_token_id] if self.config["append_eos"] else []
+
+    def tokenize(self, text: str) -> tuple[list[int], bool, int]:
+        """Tokenize one page and cut it with the ``clip`` policy.
+
+        The page keeps its first ``(max_tokens - len(eos)) // 2`` tokens and its
+        last ``max_tokens - len(eos) - that`` tokens (2,047 + 2,048 at 4,096),
+        then gets the end-of-text token, so a row never exceeds ``max_tokens``.
+
+        Returns:
+            ``(ids, truncated, n_page_tokens)``: the model input ids (end-of-text
+            token included), whether the page was cut, and the page's full
+            token count before cutting.
+        """
+        eos = self.eos_ids
+        ids = self._tokenizer.encode(text, add_special_tokens=False, split_special_tokens=True)
+        kept, cut = clip_tokens(ids, self.config["max_tokens"] - len(eos))
+        return kept + eos, cut, len(ids)
+
+    def forward(self, rows: list[list[int]]) -> dict[str, np.ndarray]:
+        """Run one right-padded batch through the frozen backbone.
 
         Args:
-            texts: raw page text in the model's view.
-            batch_size: pages per forward pass.
+            rows: token ids per page, as returned by :meth:`tokenize`.
+
+        Returns:
+            ``{"last": (n, h), "mean": (n, h)}`` float32 arrays in ``rows`` order.
         """
         import torch
 
         if self._model is None:
             self._load()
-        tokenizer, cfg = self._tokenizer, self.config
-        eos = [tokenizer.eos_token_id] if cfg["append_eos"] else []
+        tokenizer = self._tokenizer
         pad = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
-        vectors, self.last_truncated, self.last_n_tokens = [], [], []
+        lengths = [len(r) for r in rows]
+        width = max(lengths)
         with torch.inference_mode():
-            for start in range(0, len(texts), batch_size):
-                rows, lengths = [], []
-                for text in texts[start:start + batch_size]:
-                    ids = tokenizer.encode(text, add_special_tokens=False, split_special_tokens=True)
-                    ids, cut = clip_tokens(ids, cfg["max_tokens"] - len(eos))
-                    rows.append(ids + eos)
-                    lengths.append(len(rows[-1]))
-                    self.last_truncated.append(cut)
-                    self.last_n_tokens.append(lengths[-1])
-                width = max(lengths)
-                inputs = torch.tensor([r + [pad] * (width - len(r)) for r in rows], device=self.device)
-                lengths_t = torch.tensor(lengths, device=self.device)
-                mask = torch.arange(width, device=self.device)[None, :] < lengths_t[:, None]
-                hidden = self._model(input_ids=inputs, attention_mask=mask, use_cache=False).last_hidden_state
-                if cfg["pooling"] == "mean":
-                    weights = mask.unsqueeze(-1).to(hidden.dtype)
-                    pooled = (hidden * weights).sum(1) / weights.sum(1)
-                else:
-                    pooled = hidden[torch.arange(len(rows), device=self.device), lengths_t - 1]
-                vectors.append(pooled.float().cpu().numpy())
+            inputs = torch.tensor([r + [pad] * (width - len(r)) for r in rows], device=self.device)
+            lengths_t = torch.tensor(lengths, device=self.device)
+            mask = torch.arange(width, device=self.device)[None, :] < lengths_t[:, None]
+            hidden = self._model(input_ids=inputs, attention_mask=mask, use_cache=False).last_hidden_state
+            last = hidden[torch.arange(len(rows), device=self.device), lengths_t - 1]
+            weights = mask.unsqueeze(-1).to(torch.float32)
+            mean = (hidden.float() * weights).sum(1) / weights.sum(1)
+            return {"last": last.float().cpu().numpy(), "mean": mean.cpu().numpy()}
+
+    def empty_cache(self) -> None:
+        """Release cached GPU memory (after an out-of-memory error)."""
+        import torch
+
+        if self.device == "mps":
+            torch.mps.empty_cache()
+        elif self.device == "cuda":
+            torch.cuda.empty_cache()
+
+    def describe(self) -> dict[str, Any]:
+        """Device, dtype, model and versions, for ``qwen.json`` and ``timing.json``."""
+        import torch
+        import transformers
+
+        return {
+            "base_model": self.config["base_model"], "revision": self.config["revision"],
+            "device": self.device, "dtype": self.dtype, "hidden_size": self.hidden_size,
+            "torch_version": torch.__version__, "transformers_version": transformers.__version__,
+        }
+
+    def encode(self, texts: list[str], batch_size: int = 1) -> np.ndarray:
+        """Return a ``(len(texts), hidden_size)`` float32 array of page features.
+
+        Uses the ``pooling`` setting of :attr:`config` (``last`` or ``mean``).
+
+        Args:
+            texts: raw page text in the model's view.
+            batch_size: pages per forward pass.
+        """
+        if self._model is None:
+            self._load()
+        pooling = self.config["pooling"]
+        if pooling not in POOLINGS:
+            raise ValueError(f"pooling must be one of {POOLINGS}, not {pooling!r}")
+        vectors, self.last_truncated, self.last_n_tokens = [], [], []
+        for start in range(0, len(texts), batch_size):
+            rows = []
+            for text in texts[start:start + batch_size]:
+                ids, cut, _ = self.tokenize(text)
+                rows.append(ids)
+                self.last_truncated.append(cut)
+                self.last_n_tokens.append(len(ids))
+            vectors.append(self.forward(rows)[pooling])
         return np.concatenate(vectors).astype(np.float32)
