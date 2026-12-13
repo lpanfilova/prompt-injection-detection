@@ -30,7 +30,7 @@ CARD_FIELDS = (
 )
 """The fields every ``model_card.json`` has, in the order they are written."""
 
-FAMILIES = ("sklearn", "qwen-head", "qwen-lora")
+FAMILIES = ("sklearn", "qwen-head", "qwen-lora", "line-qwen")
 """Model families ``training.detector.load_detector`` knows how to load."""
 
 VIEWS = ("markdown", "html")

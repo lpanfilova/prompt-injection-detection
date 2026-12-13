@@ -462,3 +462,34 @@ the threshold fixed by the 1% false-positive-rate policy. With
 `--shortlist-out`, it also saves the top lines from the reserved training
 pairs (split B) and validation. Keep that Parquet file out of Git because it
 contains page text.
+
+# Line-Qwen cascade
+
+`line-qwen` uses the line detector's eight highest-margin Markdown lines per page.
+A scaled MLP scores their frozen, mean-pooled Qwen3.5-0.8B-Base embeddings with
+a 192-token limit. The page stacker combines the maximum and top-two mean of
+the stage-one margins and the MLP logits. It learns from split B predictions
+made by heads trained on the opposite pair-grouped fold. Optional split A
+examples train the heads, including the final head, and overlapping pairs are
+excluded.
+
+```sh
+python -m training.line_qwen \
+  --line-model training/artifacts/models/line-v1 \
+  --shortlist /path/to/shortlist.parquet \
+  --embeddings /path/to/line-embeddings \
+  --cache-out training/artifacts/line-qwen-cache \
+  --raw-val /path/to/val.parquet
+```
+
+Use `--extra-shortlist` and add its completed embedding store to `--embeddings`
+to include split A. Stores contain `lines.parquet` and indexed fp16 `chunk*.npz`
+files with `mean` and `last` arrays. The trainer embeds missing lines and reuses
+completed cache chunks when rerun.
+
+Both scores are evaluated on the validation shortlist at thresholds fixed to
+at most 1% false positives. With `--raw-val`, the trainer reads the Markdown
+column in stage-one shortlist order and checks 50 seeded pages against the
+saved detector. It records warmed batch-one latency for those pages.
+Use `load_detector("training/artifacts/models/line-qwen-v1")` to serve the cascade
+and `top_lines(markdown, k)` to inspect its stage-one shortlist.
