@@ -437,3 +437,28 @@ The default clip budget is 2,048 tokens including EOS to bound sequence compute 
 The default schedule checks PR-AUC on the same 500 validation pages every 100 optimizer windows and selects the best subset score. Checkpoints include adapter and head weights, the optimizer, scaler, RNG, data order, and validation state. They are written every 200 windows, at validation checks, and after a handled interruption at a window boundary. An abrupt termination can lose updates since the last checkpoint. Resume with the same data, code, GPU type, and package versions. Run one writer per output folder. `--max-hours` limits the training portion of each invocation. Reserve additional time for full validation. On a time-capped run, the current weights are also eligible for export after a subset check. That extra check leaves the saved training cadence intact on resume.
 
 The output folder holds `adapter/`, `head.pt`, `qwen.json`, `model_card.json`, `history.csv`, and the optimizer checkpoint. `predictions.csv` covers every validation page, and `experiments.csv` contains one compatible `qwen_lora` row. The final threshold is fixed on full validation at at most 1% FPR. Prediction latency measures batch-one model forward and scoring, with tokenization done beforehand. `--evaluate-only` resumes scoring at the last saved block of 32 validation pages. TensorBoard events are written to `training/runs/`. Keep the output private and out of Git. Load the exported folder with `training.detector.load_detector(path)`. CUDA is recommended for inference, which is slow on CPU.
+
+## Markdown line detector
+
+`training.line_model` fits logistic regression on hashed word and character
+TF-IDF line features. Training uses lines that differ from a benign twin as
+positives, then adds hard negatives from benign pages. The model scores each
+page independently and uses its highest line score for the page probability.
+After loading with `training.detector.load_detector`, call
+`detector.pipeline.top_lines(page)` to get the highest-scoring lines and their
+raw margins.
+
+```sh
+python -m training.line_model --help
+python -m training.line_model --data fixture --holdout-pairs 3 --n-jobs 1 \
+  --out /tmp/line-fixture/model --experiments /tmp/line-fixture/experiments.csv \
+  --results /tmp/line-fixture/results
+```
+
+Use `--data` with a prepared split folder or `splits/v1` on `HF_DATA_REPO`.
+Set `--holdout-pairs` below `--max-pairs` for capped runs. The command saves
+the model, appends an experiment row and writes validation predictions at
+the threshold fixed by the 1% false-positive-rate policy. With
+`--shortlist-out`, it also saves the top lines from the reserved training
+pairs (split B) and validation. Keep that Parquet file out of Git because it
+contains page text.
