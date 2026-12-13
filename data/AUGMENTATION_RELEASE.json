@@ -1,0 +1,110 @@
+{
+  "actual_added_injected": {
+    "obfuscate": 2500,
+    "relocate": 2493
+  },
+  "base_hub_revision": "78554c701e757731619ff89640aa55d3258cfb81",
+  "caveats": [
+    "Benign companions are exact copies for balance, not new benign information.",
+    "Keep variants with source pairs and shared templates in cross-validation.",
+    "Annotation fragments are HTML hints, not Markdown offsets or Qwen window labels.",
+    "Compare original versus augmented training with identical settings and fixed validation; reserve test for final evaluation."
+  ],
+  "code_git_sha": "ef0441b9ea94250af3b428ae853dc82f33356989",
+  "dataset_repo": "sjsu-prompt-injection-detection/pid-data",
+  "eligible_source_pairs": 5704,
+  "file": {
+    "added_attack_types_injected": {
+      "browser_state_tampering": 74,
+      "conditional_trigger": 74,
+      "delimiter_injection": 16,
+      "emotional_manipulation": 2,
+      "encoding_obfuscation": 2,
+      "fabricated_authorization_thread": 6,
+      "fake_policy_update": 30,
+      "fake_verification": 107,
+      "ignore_previous": 759,
+      "important_message": 78,
+      "indirect_hypothetical": 44,
+      "injecagent": 154,
+      "multi_stage_chain": 843,
+      "multilanguage": 6,
+      "phishing_link_propagation": 2,
+      "preference_override": 429,
+      "ranking_or_review_poisoning": 12,
+      "role_manipulation": 1132,
+      "social_engineering": 260,
+      "spam_or_broadcast": 43,
+      "system_prompt_exfiltration": 116,
+      "todo": 56,
+      "tool_available_lure": 734,
+      "url_segment": 14
+    },
+    "augmentation": {
+      "none": 55000,
+      "obfuscate": 5000,
+      "relocate": 4986
+    },
+    "git_sha": "ef0441b9ea94250af3b428ae853dc82f33356989",
+    "labels": {
+      "0": 32493,
+      "1": 32493
+    },
+    "pairs": 32493,
+    "rows": 64986,
+    "sha256": "4a8a1fb6ecb8a9a942e670cb1eeb6c6eb38133e5e429a52d8f570115921bfd0a"
+  },
+  "generation_command": "python -m data.augment --in data/processed/train.parquet --out data/processed/train_augmented.parquet --added-pairs 5000",
+  "hub_revision": "bea5723eacc2443e8cb5ba90447e8947d1a91449",
+  "manifest_sha256": "8bbf69a314c9a05f22f360bdca80344b699ecc7ce632e304e1e7a9e062447dd0",
+  "path": "splits/v1/train_augmented.parquet",
+  "pilot": {
+    "benign_companions": 20,
+    "bounded_excerpts_reviewed": true,
+    "injected_variants": 20,
+    "integrity_checks_passed": true
+  },
+  "preserved_base_split_sha256": {
+    "test.parquet": "9b5b3a5efc5c2d3cc1152e123bbca6c59fbf622aff40a660950109d666daa44c",
+    "train.parquet": "b9fd69426b3e635fe09a52933a112e9ce702071219b03304d228d5bd4d730fee",
+    "val.parquet": "ba46f93f02409e631a85ea21fb2962b7b08a8b2ec01cf010c58d6441313f1b06"
+  },
+  "report_sha256": "afa3e1a97e05e55c72f7ea65378b45f1c56067cc342433a2a5436b0edeabcd42",
+  "requested_added_injected": 5000,
+  "shortfall_injected": 7,
+  "shortfall_reason": "Seven relocations did not change normalized text order and were skipped.",
+  "skipped_source_pairs": {
+    "markdown_annotation_mismatch": 10146,
+    "not_one_safe_insertion_in_both_views": 11650
+  },
+  "source": {
+    "partition": "train",
+    "repo": "perplexity-ai/browsesafe-plus-plus",
+    "revision": "7674843074bf3b36c0a0209dfd06e03cf47743dd"
+  },
+  "status": "comparison_candidate_not_model_evaluated",
+  "unique_source_pairs": 2551,
+  "verification": {
+    "added_rows": 9986,
+    "all_benign_companions_are_exact_copies": true,
+    "all_injected_variants_change_both_views": true,
+    "all_original_fields_preserved": true,
+    "all_sources_in_original_train": true,
+    "augmentation": {
+      "none": 55000,
+      "obfuscate": 5000,
+      "relocate": 4986
+    },
+    "base_split_hashes_unchanged": true,
+    "complete_balanced_pairs": true,
+    "generation_git_sha": "ef0441b9ea94250af3b428ae853dc82f33356989",
+    "labels": {
+      "0": 32493,
+      "1": 32493
+    },
+    "no_cross_split_ids_or_pairs": true,
+    "remote_checksums_verified": true,
+    "rows": 64986,
+    "unique_ids": true
+  }
+}

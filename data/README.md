@@ -100,3 +100,13 @@ Treat this as an experiment: compare original and augmented training with identi
 model settings, seed and validation split. Choose each threshold by the same
 validation rule and compare recall at 1% FPR, PR-AUC and fit time. Keep test reserved
 for final evaluation. Generating variants does not establish a performance gain.
+
+The published candidate has 64,986 pages (32,493 per class).
+[AUGMENTATION_RELEASE.json](AUGMENTATION_RELEASE.json) records its pinned revision,
+checksums and checks. Download the additional training file with:
+
+```sh
+hf download sjsu-prompt-injection-detection/pid-data --repo-type dataset \
+  --revision bea5723eacc2443e8cb5ba90447e8947d1a91449 \
+  --include "splits/v1/train_augmented.parquet" --local-dir data/processed
+```
