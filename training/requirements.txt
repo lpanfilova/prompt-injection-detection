@@ -13,3 +13,5 @@ laya==0.6.0
 vegaml==0.20.8
 cryptography==51.0.1
 lxml==6.1.0
+peft==0.22.0
+accelerate==1.16.0
