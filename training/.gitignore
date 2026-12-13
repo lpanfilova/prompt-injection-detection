@@ -3,3 +3,5 @@
 # Per-run predictions, top n-grams and run info: may be derived from gated data; pushed to the model repo instead.
 /results/classical/
 /results/qwen_head/
+# Top-weighted n-grams from training.tune: derived from gated BrowseSafe++ pages; review before sharing.
+/results/top_ngrams_*.json

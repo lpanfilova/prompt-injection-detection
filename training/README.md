@@ -287,3 +287,86 @@ If the features came from a different `--train-pairs` or tag, pass `--features <
 - 2,000 training pairs (4,000 pages) and 1,000 validation pairs: the MLP took about 0.11 s per epoch, and the logistic layer about 0.04 s.
 - All 5 runs finished in about 8 s.
 - On the 200 real dev pages (split 70/30 by pair, in memory), all 5 runs took 2.7 s.
+
+# Tuning and the v1 model (P2-05)
+
+`training.tune` tunes the best classical configurations from the comparison. `training.select_best` then picks the winner on validation and builds the `v1` model folder.
+
+```sh
+# Tune the top 3 comparison configurations (PLAN 7.1 grid, 5-fold GroupKFold, PR-AUC)
+python -m training.tune --config training/configs/tuning.yaml --data auto --top-k 3 --cv-max-pairs 8000 --n-jobs 8
+
+# Pick the winner (val recall@1%FPR, then PR-AUC, then p95 latency) and build training/artifacts/models/v1/
+python -m training.select_best --family classical --tag <data tag> --name v1
+python -m training.select_best --family classical --tag <data tag> --name v1 --push   # only once the model repo exists
+```
+
+`<data tag>` is the `tag=` printed on the first log line of `training.train` and `training.tune`. Splits read from the Hub under `splits/v1` give `v1`. A local folder gives its name, so `data/processed` gives `processed`.
+
+**What `training.tune` does:**
+1. It ranks the comparison rows of the same data tag in `experiments.csv` by PLAN 7.4 and takes the top `--top-k` (default 3). Run ids `<tag>-<model>-<features>-<view>-<augmentation>` are comparison rows. `--configs logreg-char-html-none,...` names the configurations by hand instead.
+2. It cross-validates every grid point: `C` or `alpha` × `max_features` {50k, 200k} × `min_df` {2, 5}, which is 16 trials per configuration. `--max-trials N` keeps a seeded random N per configuration.
+   - **Folds:** `GroupKFold` folds keep both pages of a pair together. An augmented page goes with its source pair. Pairs that share a `title`, `benign_task` or split-group column are merged with a union-find, whenever the split file has those columns. They're used for grouping only and never reach a model.
+   - **Scoring:** folds are scored by PR-AUC.
+3. It logs every trial to `experiments.csv` as `<tag>[-cv<N>]-tune-<config>-mf<..>-md<..>-<C|alpha><..>`, with `cv_pr_auc` filled and the validation columns empty. `params_json` holds the per-fold PR-AUCs and fit times. HParams go to `training/runs/<tag>-tune/<trial_id>/`.
+4. It refits each configuration's best trial (by CV PR-AUC) on **all** training pairs and scores validation. The threshold is set at the lowest score with validation FPR ≤ 1%. Each refit writes:
+   - the row `<tag>-tuned-<config>`
+   - `training/results/tuning/<run_id>/predictions.csv`
+   - a TensorBoard run
+   - a loadable model folder in `training/artifacts/models/tuning/<run_id>/`
+5. It writes the best tuned Logistic Regression's top-weighted n-grams to `training/results/top_ngrams_<run_id>.json`. If no Logistic Regression was tuned, the best comparison one is used.
+   - **This file is git-ignored, because it is derived from gated BrowseSafe++ pages.** The JSON says so (`"derived_from_gated_data": true`, `"review_before_sharing"`).
+   - Someone must review it before it goes into the app or the report.
+6. It appends the timings (count matrices, fold matrices, per-trial fold fits, refits, peak memory) to `training/results/tuning/<tag>-tune/summary.json`.
+
+**No leakage, with one tokenization per view.** `training/feature_selection.py` explains this in detail. Pages are counted once per view and feature type. Each fold then fits its own `min_df`/`max_features` selection and IDF on its training rows only, which is exactly what a `TfidfVectorizer` fitted inside the fold computes. A test checks this equivalence. For hashed character features, the same selection runs over hash buckets, so `max_features`/`min_df` mean the same thing for both feature types. The refitted model is `hash → ColumnSelector → TfidfTransformer → classifier`, and it still takes raw text.
+
+**Other behaviour:**
+- **Resumable:** finished trial ids are skipped, and so are refits whose model folder exists. `--force` reruns them, and `--stage cv|refit` runs one stage.
+- **`--cv-max-pairs N`:** cross-validates on N random training pairs (seed 42) and refits on all of them. The trial ids get `-cv<N>`, so runs on different subsets never mix.
+- **joblib memmaps** go to `training/artifacts/models/joblib_tmp/` on disk, not RAM-backed `/dev/shm`.
+- **Never:** it never reads the test split, and it uploads nothing without `--push`.
+
+**How `select_best` builds `v1`:**
+- Only rows with validation results compete. CV trial rows and the keyword baseline are skipped.
+- It copies the winner's folder from `training/artifacts/models/tuning/` or `.../classical/` and rewrites the card with `name`/`version` = `v1` and `params.source_run_id`. The threshold, metrics and `train_manifest_sha` (the split manifest's SHA-256) are kept.
+- With `--refit --data <source>`, or when no folder exists, it refits the winner from its `params_json` instead.
+- It records the ranking in `training/results/selection_<name>.json`.
+- `--push` uploads the folder to `<HF_MODEL_REPO>/<name>`. It never creates a repo.
+
+## Measured on the development set (BrowseSafe++ file 0)
+
+This used 923 training pairs (1,846 pages) and 394 validation pairs, with 5 folds and `n_jobs=8` on an Apple M-series laptop (10 cores). The CV groups were `pair_id` plus `title`/`benign_task`, giving 909 groups. Timings and trial ids are in `training/results/tuning/dev0-tune/`.
+
+| Configuration (16 trials each) | Count matrix | Fold matrices (4 settings × 5 folds) | Fits, CPU seconds per trial (5 folds) | CV wall |
+|---|---|---|---|---|
+| `nb-word-markdown-none` | 4.9 s, 2.9M non-zeros | 1.1 s | 0.0–0.1 s | ~6 s |
+| `logreg-char-html-none` | 15.8 s, 24M non-zeros (185 MB) | ~10 s | 1.2 s (C=0.1) to 17.7 s (C=100, 200k) | ~53 s |
+| `svm-char-html-none` | (shared with LR) | ~9 s | 4.8 s (C=0.01) to 200 s (C=10, 200k) | ~150 s |
+
+| Refit | Validation recall@1%FPR | Val PR-AUC | CV PR-AUC | Untuned comparison (recall / PR-AUC) | Refit time |
+|---|---|---|---|---|---|
+| `dev0-tuned-logreg-char-html-none` (C=100, 50k, min_df 5) | **0.622** | 0.950 | 0.961 | 0.386 / 0.922 | 27 s |
+| `dev0-tuned-nb-word-markdown-none` (alpha=0.01, 200k, min_df 2) | 0.431 | 0.894 | 0.901 | 0.424 / 0.879 | 9 s |
+
+The validation set has only 394 benign pages, so a 1% FPR is 3 pages and recall moves in coarse steps.
+
+**Edges of the grid:** both the Logistic Regression and the SVM did best at the largest `C` in the grid (100 and 10), so a wider `C` grid could help. Add values under `search:` in `training/configs/tuning.yaml` to try more.
+
+## Planning the full run (27,500 training pairs, about 30× the dev data)
+
+**Memory:**
+- Counts of the full training set's HTML character n-grams would take about 5.5 GB.
+- The five fold matrices would take about 4.6 GB each, for roughly 28 GB in total. That is too close to 32 GB, especially since `LinearSVC` copies its input to float64.
+- So cross-validate on a subset of pairs, and refit the winners on all of them:
+
+```sh
+python -m training.tune --config training/configs/tuning.yaml --data auto --top-k 3 --cv-max-pairs 8000 --n-jobs 8
+```
+
+**Estimated time on 8 cores and 32 GB:**
+- At 8,000 pairs (8.7× dev), the CV stage needs about 25 minutes. That assumes fits scale about 1.3× worse than linearly, with an LR + SVM char-HTML pair in the top 3. The SVM at C=10 is about 70% of it.
+- The three refits on all 27,500 pairs need about 35–45 minutes. Each char-HTML refit hashes all 55,000 pages, at about 8 minutes per refit.
+- The total is about 60–70 minutes for the full grid of 48 trials, inside the 90-minute budget. Peak memory is about 15–20 GB.
+- If the `counts char-html` log line takes over 5 minutes, or the top 3 holds two SVMs, add `--max-trials 10`, which gives 30 trials. A killed run resumes with the same command.
+- **These are extrapolations from dev, not measurements.** The per-step timings in the log and in `summary.json` show early whether they hold.
