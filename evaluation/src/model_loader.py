@@ -108,9 +108,9 @@ def parse_spec(row, base):
             raise ValueError("A probability threshold must be between 0 and 1.")
     if method == "detector_score" and (threshold is None or not 0 <= threshold <= 1 + 1e-9):
         raise ValueError("The detector requires a fixed cutoff in the range allowed by the team model card.")
-    for field in ("threshold_policy", "train_manifest_sha"):
-        if row.get(field) is not None and not is_text(row[field]):
-            raise ValueError(f"{field} must be a nonblank string.")
+    for key in ("threshold_policy", "train_manifest_sha"):
+        if row.get(key) is not None and not is_text(row[key]):
+            raise ValueError(f"{key} must be a nonblank string.")
     params = row.get("hyperparameters", {})
     if not isinstance(params, dict):
         raise ValueError("hyperparameters must be a JSON object.")
