@@ -533,10 +533,10 @@ def fact_rows(runs: list[Run], tables: Path, manifest: Path | None) -> list[Row]
            code_ref("training/select_best.py", "rank"), "PLAN.md §7.4", "Classical grid winners in tables/comparison.md")
     design("Inputs", "Full raw Markdown or HTML in the model view",
            code_ref("training/classical.py", "train_one"), "PLAN.md §6.2–6.3", "Two text views")
-    design("Output score", "Class 1 score, 0 to 1", code_ref("training/detector.py", "score"),
+    design("Output score", "Class 1 score, 0 to 1", code_ref("training/detector_base.py", "score"),
            "PLAN.md §6.3", "One score per page")
     design("Output labels", "0 benign, 1 injection; score ≥ stored threshold",
-           code_ref("training/detector.py", "predict"), "PLAN.md §6.2–6.3", "Two labels")
+           code_ref("training/detector_base.py", "predict"), "PLAN.md §6.2–6.3", "Two labels")
     design("Classical text cutting", "None", code_ref("training/classical.py", "train_one"),
            "PLAN.md §7.1", "Full input")
     design("Dataset split group", "Pairs linked by shared title, benign_task or identical page text",

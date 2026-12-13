@@ -67,7 +67,7 @@ def write_predictions(
     pair_ids: Sequence[str | None] | None = None,
     latencies_ms: Sequence[float] | None = None,
     n_tokens: Sequence[int | None] | None = None,
-    truncated: Sequence[bool] | None = None,
+    truncated: Sequence[bool | None] | None = None,
 ) -> Path:
     """Write ``predictions.csv`` with the PLAN section 6.4 columns.
 
@@ -75,7 +75,8 @@ def write_predictions(
     ``n_chars`` is taken from
     ``texts`` when given (the text itself is not written). Optional columns
     that are not supplied are left empty, except ``truncated``, which defaults
-    to ``False`` because classical models read the full page.
+    to ``False`` because classical models read the full page. Pass individual
+    ``None`` values when truncation was not measured.
 
     Returns:
         The written path.
@@ -98,7 +99,7 @@ def write_predictions(
                 run_id, entry, "" if pair is None else pair, split, int(label),
                 repr(float(score)), int(float(score) >= threshold),
                 "" if latency is None else f"{float(latency):.4f}",
-                "" if chars is None else chars, "" if tokens is None else tokens, bool(cut),
+                "" if chars is None else chars, "" if tokens is None else tokens, "" if cut is None else bool(cut),
             ])
     return path
 
@@ -116,7 +117,7 @@ def append_experiment(path: str | Path, row: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     is_new = not path.exists() or path.stat().st_size == 0
     with path.open("a", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=EXPERIMENT_COLUMNS)
+        writer = csv.DictWriter(handle, fieldnames=EXPERIMENT_COLUMNS, lineterminator="\n")
         if is_new:
             writer.writeheader()
         writer.writerow({key: ("" if value is None else value) for key, value in row.items()})
