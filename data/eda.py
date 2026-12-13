@@ -261,7 +261,8 @@ def render(out, counts, domains, positions, lengths, overlaps, ngrams, provenanc
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     for ax, unit in zip(axes, ("chars", "tokens")):
         maximum = max(record[v][unit] for record in lengths.values() for v in ("markdown", "html"))
-        bins = np.geomspace(1, maximum + 1, 55)
+        minimum = max(1, min(record[v][unit] for record in lengths.values() for v in ("markdown", "html")))
+        bins = np.geomspace(minimum, maximum + 1, 55)
         for view, color in zip(("markdown", "html"), COLORS):
             ax.hist([r[view][unit] for r in lengths.values()], bins=bins, histtype="step", linewidth=2, color=color, label=view)
         ax.set(xscale="log", xlabel="Characters per page" if unit == "chars" else "Qwen content tokens per page",
@@ -282,19 +283,20 @@ def render(out, counts, domains, positions, lengths, overlaps, ngrams, provenanc
         terms = list(reversed(ngrams["terms"][category]))
         ax.barh([t["ngram"] for t in terms], [t["chi2"] for t in terms], color=color)
         ax.set(xlabel="Chi-squared score (document presence)", ylabel="Word unigram / bigram",
-               title=f"More frequent in {category} training pages")
-    save(fig, 5, "Distinctive Markdown n-grams — training data only")
+               title=f"More frequent in {category} pages (max score {max((t['chi2'] for t in terms), default=0):,.2f})")
+        if not terms:
+            ax.text(0.5, 0.5, "No qualifying terms", transform=ax.transAxes, ha="center")
+    save(fig, 5, "Training-only n-gram associations — panel scales differ")
 
-    fig, ax = plt.subplots(figsize=(12, 4.5))
+    fig, ax = plt.subplots(figsize=(12, 4))
     keys = list(next(iter(overlaps.values())))
-    for i, (pair, values) in enumerate(overlaps.items()):
-        x = np.arange(len(keys)) + (i - 1) * 0.22
-        ax.bar(x, list(values.values()), width=0.22, label=pair, color=COLORS[i])
-        for xpos in x:
-            ax.text(xpos, 0.015 + i * 0.09, "0", ha="center", fontsize=9, color=COLORS[i])
+    matrix = np.array([list(values.values()) for values in overlaps.values()])
+    ax.imshow(matrix, cmap="RdYlGn_r", vmin=0, vmax=1, aspect="auto")
+    for i, j in itertools.product(range(len(overlaps)), range(len(keys))):
+        ax.text(j, i, str(matrix[i, j]), ha="center", va="center", color="white", fontsize=16)
     ax.set(xticks=np.arange(len(keys)), xticklabels=[k.lstrip("_").replace("_", " ") for k in keys],
-           ylabel="Shared unique keys / groups", xlabel="Leakage check", ylim=(0, 1), title="All pairwise overlap counts are zero")
-    ax.legend(loc="upper right")
+           yticks=np.arange(len(overlaps)), yticklabels=list(overlaps),
+           ylabel="Split comparison", xlabel="Shared unique keys / groups (counts)", title="All pairwise overlap counts are zero")
     save(fig, 6, "Cross-split leakage audit — independently recomputed")
 
 
@@ -335,7 +337,7 @@ def run(folder, out, cache_dir, min_df):
         *[f"Exact annotation fragments match {len(r['values']):,}/{r['injected_pages']:,} injected {v} pages; unmatched/missing annotations are excluded from the position histogram, not assigned a position."
           for v, r in positions.items()],
         "Injection position is the first exact annotated-fragment occurrence, not a verified unique span; repeated fragments can make it ambiguous.",
-        f"Chi-squared n-grams use all {ngrams['pages']:,} training Markdown pages, binary document presence and min_df={min_df}; these are descriptive associations, not model performance or causal evidence.",
+        f"Training-only chi-squared analysis uses {ngrams['pages']:,} Markdown pages and min_df={min_df}. The largest injected association score is {max((t['chi2'] for t in ngrams['terms']['injected']), default=0):,.2f}, versus {max((t['chi2'] for t in ngrams['terms']['benign']), default=0):,.2f} for benign terms. Plot panels use separate scales; these are descriptive associations, not model performance or causal evidence.",
         "Recomputed entry-ID, pair-ID, title, task, exact-text and transitive-group overlaps are zero for all split pairs. Domain-category overlap is intentional.",
         "Augmentation counts (chart 7) follow issue #12; this run analyzes original prepared pages only.",
     ]
