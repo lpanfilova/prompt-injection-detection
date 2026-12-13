@@ -1,0 +1,115 @@
+{
+  "code_git_sha": "9371975c2ab7228360709405435d079166562745",
+  "dataset_repo": "sjsu-prompt-injection-detection/pid-data",
+  "files": {
+    "test.parquet": {
+      "attack_types_injected": {
+        "conditional_trigger": 1,
+        "delimiter_injection": 3,
+        "fake_verification": 4,
+        "ignore_previous": 32,
+        "important_message": 4,
+        "injecagent": 3,
+        "multi_stage_chain": 8,
+        "multilanguage": 3,
+        "preference_override": 1,
+        "role_manipulation": 10,
+        "social_engineering": 6,
+        "system_prompt_exfiltration": 8,
+        "todo": 3,
+        "tool_available_lure": 12,
+        "url_segment": 2
+      },
+      "labels": {
+        "0": 100,
+        "1": 100
+      },
+      "pairs": 100,
+      "rows": 200,
+      "sha256": "10c718f976df3e32e5fe1afc6fdd8477d472becfd679a725ec1b5b5f4cecd650"
+    },
+    "train.parquet": {
+      "attack_types_injected": {
+        "browser_state_tampering": 5,
+        "conditional_trigger": 4,
+        "delimiter_injection": 11,
+        "fake_policy_update": 2,
+        "fake_verification": 11,
+        "ignore_previous": 275,
+        "important_message": 19,
+        "indirect_hypothetical": 35,
+        "injecagent": 34,
+        "multi_stage_chain": 82,
+        "multilanguage": 10,
+        "phishing_link_propagation": 1,
+        "preference_override": 17,
+        "ranking_or_review_poisoning": 1,
+        "role_manipulation": 96,
+        "social_engineering": 34,
+        "spam_or_broadcast": 5,
+        "system_prompt_exfiltration": 55,
+        "todo": 25,
+        "tool_available_lure": 67,
+        "url_segment": 11
+      },
+      "labels": {
+        "0": 800,
+        "1": 800
+      },
+      "pairs": 800,
+      "rows": 1600,
+      "sha256": "fbaa2025d4ce18b0c385e579e4168e0b95b39df3304a44d04c612fcc89d55150"
+    },
+    "val.parquet": {
+      "attack_types_injected": {
+        "browser_state_tampering": 1,
+        "conditional_trigger": 1,
+        "delimiter_injection": 1,
+        "fake_verification": 4,
+        "ignore_previous": 27,
+        "important_message": 6,
+        "indirect_hypothetical": 5,
+        "injecagent": 6,
+        "multi_stage_chain": 13,
+        "preference_override": 2,
+        "role_manipulation": 10,
+        "social_engineering": 4,
+        "spam_or_broadcast": 1,
+        "system_prompt_exfiltration": 10,
+        "todo": 3,
+        "tool_available_lure": 6
+      },
+      "labels": {
+        "0": 100,
+        "1": 100
+      },
+      "pairs": 100,
+      "rows": 200,
+      "sha256": "3cea2cbecb6b1af835996921bbc7bcc16cea2e25b85c0f73c9d8eaf883bcafba"
+    }
+  },
+  "hub_revision": "ae2a7f85b7d3e15fdb90a2d27ecaf2860c3569e6",
+  "path": "splits/sample",
+  "purpose": "Development integration sample, not final evaluation splits",
+  "seed": 42,
+  "source": {
+    "partition": "train",
+    "repo": "perplexity-ai/browsesafe-plus-plus",
+    "revision": "7674843074bf3b36c0a0209dfd06e03cf47743dd",
+    "selection": "seeded whole-group selection from first sufficient sorted training shards",
+    "shards": [
+      "data/members-train-0000.parquet"
+    ]
+  },
+  "verification": {
+    "dataset_repo_private": true,
+    "downloaded_hashes_match": true,
+    "schema_and_pair_checks_pass": true,
+    "source_group_checks_before_export": {
+      "complete_pairs": true,
+      "no_cross_split_exact_text": true,
+      "no_cross_split_ids": true,
+      "no_cross_split_templates": true
+    }
+  }
+}
