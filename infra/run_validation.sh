@@ -20,7 +20,7 @@ if [[ "$CONFIGS" != qwen ]]; then
   "$py" -m training.train --config training/configs/classical.yaml --data "$data" --max-pairs "$MAX_PAIRS" --experiments "$PIPELINE_EXPERIMENTS" --force
 fi
 if [[ "$CONFIGS" != classical ]]; then
-  "$py" -m training.train --config training/configs/qwen_head.yaml --max-pairs "$MAX_PAIRS" --experiments "$PIPELINE_EXPERIMENTS"
+  "$py" -m training.train --config training/configs/qwen_head.yaml --download --experiments "$PIPELINE_EXPERIMENTS"
 fi
 # Only the models produced in this job are eligible for its validation report.
 models=()
