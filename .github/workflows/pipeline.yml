@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Fixture checks, private sample rehearsal, or full validation and publication
+        description: Fixture, private sample, real training, or public release smoke test
         type: choice
-        options: [fixture, sample, real]
+        options: [fixture, sample, real, release-check]
         default: fixture
       run_prepare:
         description: Prepare data from source (real mode only)
@@ -18,8 +18,8 @@ on:
       configs:
         description: Training configurations (fixture always checks classical)
         type: choice
-        options: [classical, classical-and-qwen, qwen]
-        default: classical
+        options: [line, classical, classical-and-qwen, qwen]
+        default: line
 permissions:
   contents: read
 concurrency:
@@ -27,10 +27,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-check:
+    if: inputs.mode == 'release-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Check published line and Qwen detectors on synthetic pages
+        env:
+          UV_TORCH_BACKEND: cpu
+          OMP_NUM_THREADS: "2"
+        run: |
+          uv venv --python 3.12
+          grep -E '^(torch|transformers)==' training/requirements.txt > "$RUNNER_TEMP/encoder.txt"
+          uv pip install -r app/requirements.txt -r "$RUNNER_TEMP/encoder.txt"
+          .venv/bin/python -m infra.check_release
   pipeline:
+    if: inputs.mode != 'release-check'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
       MODE: ${{ inputs.mode }}
       CONFIGS: ${{ inputs.configs }}
       MAX_PAIRS: ${{ inputs.max_pairs }}
@@ -55,7 +76,7 @@ jobs:
           if [[ "$MODE" == real ]]; then
             required+=(data/augment.py)
             if [[ "$PREPARE" == true ]]; then required+=(data/prepare.py); fi
-            if [[ "$CONFIGS" != classical ]]; then required+=(training/configs/qwen_head.yaml); fi
+            if [[ "$CONFIGS" == *qwen ]]; then required+=(training/configs/qwen_head.yaml); fi
           fi
           missing=0
           for file in "${required[@]}"; do
@@ -63,7 +84,7 @@ jobs:
           done
           exit "$missing"
       - name: Cache the public Qwen checkpoint
-        if: inputs.mode == 'real' && inputs.configs != 'classical'
+        if: inputs.mode == 'real' && contains(inputs.configs, 'qwen')
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B-Base
@@ -86,6 +107,16 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: bash infra/run_validation.sh
+      - name: Retain the fitted line model and training summary for recovery
+        if: always() && inputs.mode == 'real' && inputs.configs == 'line' && hashFiles('training/artifacts/models/cloud-line/model_card.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: line-fit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            training/artifacts/models/cloud-line/model_card.json
+            training/artifacts/models/cloud-line/model.joblib
+            training/artifacts/pipeline-experiments.csv
+            training/runs/line/
       - name: Collect aggregate results and TensorBoard logs
         if: inputs.mode != 'sample'
         run: |

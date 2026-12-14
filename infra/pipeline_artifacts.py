@@ -43,6 +43,9 @@ def stage(source: Path, output: Path, mode: str) -> None:
     public_fields = ("schema_version", "run_id", "git_sha", "data_source", "evaluation_split",
                      "is_final_test", "has_leakage", "evaluation_timestamp_utc", "n_evaluated")
     provenance = {key: metadata[key] for key in public_fields}
+    for key in ("dataset_scope", "prediction_source", "split_audit_status"):
+        if key in metadata:
+            provenance[key] = metadata[key]
     provenance["workflow_sha"] = os.environ["GITHUB_SHA"]
     (destination / "run_metadata.json").write_text(json.dumps(provenance, indent=2) + "\n")
     shutil.copyfile(os.environ["PIPELINE_EXPERIMENTS"], output / "results/experiments.csv")
@@ -78,7 +81,11 @@ def stage_models(source: Path, output: Path) -> None:
         raise ValueError(f"No fitted models under {source}")
     for card in cards:
         family = json.loads(card.read_text())["family"]
-        filenames = {"sklearn": ["model.joblib"], "qwen-head": ["qwen.json", "head.pt"]}[family]
+        filenames = {
+            "sklearn": ["model.joblib"],
+            "qwen-head": ["qwen.json", "head.pt"],
+            "line-qwen": ["qwen.json", "line_model.joblib", "head.joblib", "stacker.joblib"],
+        }[family]
         relative = card.parent.relative_to(source)
         target = output / relative
         target.mkdir(parents=True, exist_ok=False)

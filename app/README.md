@@ -30,3 +30,23 @@ Select the team GitHub repository, branch `main` and entry point `app/app.py`. C
 | `LOCAL_QWEN_MODEL` | Optional second model in a local environment with P2's Qwen dependencies installed. |
 
 The public app needs read access to public model and aggregate result files only. Keep the pipeline's write token in the GitHub Actions secret. Make a real prediction on the public URL after switching versions. Check the reported model name and add the verified URL to the project tracker and README.
+
+## Reproduce the public demo
+
+The public detector uses the Markdown model named `line-v1`. Set the following in Streamlit or export the same values in the local shell.
+
+```toml
+HF_MODEL_REPO = "sjsu-prompt-injection-detection/pid-detector"
+MODEL_VERSION = "final"
+MODEL_URI = "hf://sjsu-prompt-injection-detection/pid-detector/final@96309729d4e21bac08ff22de216f89ce93794a60"
+```
+
+For the local comparison only, install the pinned torch and transformers versions from training/requirements.txt and set `LOCAL_QWEN_MODEL=hf://sjsu-prompt-injection-detection/pid-detector/final-qwen@96309729d4e21bac08ff22de216f89ce93794a60`. The local cascade uses a frozen encoder and three fitted joblib files. The separate page-level Qwen head trainer requires cached feature files.
+
+In Train and evaluate, use mode `real`, configs `line`, max_pairs `0`, run_prepare `false`. This trains on the published Markdown split with the trainer’s 3,000-pair reserve, then compares the new model against the frozen final and v1 models on validation. The new model is saved separately as cloud-line. Use the run-specific validation path from the summary for HF_RESULTS_PATH. Set ACTIONS_RUN_URL to the completed run. Leave the real test split to the evaluation owner.
+
+Run the deployed checks with a fresh output path. Timing includes the visible scan replay.
+
+```sh
+uv run --script infra/verify_app.py --url https://sjsu-prompt-injection-detection.streamlit.app/ --model line-v1 --view Markdown --channel chrome --out /tmp/pid-live-evidence
+```

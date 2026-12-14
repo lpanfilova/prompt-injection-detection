@@ -12,7 +12,7 @@ from huggingface_hub import hf_hub_download, snapshot_download
 from app.theme import header
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT = "https://github.com/lpanfilova/prompt-injection-detection"
+PROJECT = "https://github.com/sjsu-prompt-injection-detection/prompt-injection-detection"
 
 PUBLISHED = (  # run id in the experiment log, display name, what it is
     ("processed-tuned-logreg-char-markdown-none", "v1", "whole-page classifier"),
@@ -137,7 +137,10 @@ def performance():
         ):
             st.warning("The configured test run lacks the final evaluation checks.")
             return
-        st.subheader(f"{'Final test' if split == 'test' else split.title()} results")
+        if split == "val":
+            validation_bars()
+        st.subheader("Final test results" if split == "test" else "Cloud validation results")
+        results_links()
         st.caption(
             f"Data source · {metadata['data_source']}   |   Run · {metadata['run_id']}"
         )
@@ -187,6 +190,10 @@ def experiments():
         try:
             report = PurePosixPath(setting("HF_RESULTS_PATH") or "results/val")
             table = experiment_table(repo, setting("HF_RESULTS_REVISION"), str(report.parent / "experiments.csv"))
+            if checkout_csv.is_file():
+                table = pd.concat([pd.read_csv(checkout_csv), table], ignore_index=True)
+                table = table.drop_duplicates("run_id", keep="last")
+                st.caption("Includes the project log and the selected cloud run.")
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
             if not checkout_csv.is_file():
                 st.info("The experiment table is not published yet.")
@@ -241,7 +248,14 @@ def design():
     if notes.is_file():
         st.markdown(notes.read_text())
     else:
-        st.caption("The team's written design notes have not been added yet.")
+        st.markdown(
+            "The public app uses the Markdown line classifier. Scoring each line lets the "
+            "app highlight a short instruction even on a long page. The local Qwen model "
+            "takes a second look at up to eight lines, which adds inference time. "
+            "The 1% validation false-alarm limit keeps alerts infrequent, but the detector "
+            "can miss short instructions. A clear result does not guarantee a safe page."
+        )
+        st.link_button("Training parameters and evidence", f"{PROJECT}/blob/main/training/results/writeup/facts.md")
     for folder, title in (("line_qwen_v2", "Qwen cascade settings"), ("v0", "First pilot settings")):
         card_file = ROOT / "training/results" / folder / "model_card.json"
         if not card_file.is_file():
@@ -284,12 +298,12 @@ def about():
     header("About", "A CMPE 255 team project that finds prompt injections hidden in web pages.")
     st.subheader("Run it yourself")
     st.code(
-        "uv venv --python 3.12\nuv pip install -r app/requirements.txt\n.venv/bin/streamlit run app/app.py",
+        "uv venv --python 3.12\nuv pip install -r app/requirements.txt\nexport HF_MODEL_REPO=sjsu-prompt-injection-detection/pid-detector\nexport MODEL_VERSION=final\n.venv/bin/streamlit run app/app.py",
         language="bash",
     )
     st.subheader("Retrain and evaluate")
     st.write(
-        "Open the pipeline in GitHub Actions and select Run workflow. It publishes models, "
+        "In GitHub Actions, open Train and evaluate and choose Run workflow. Select real, line, 0 pairs (all), and leave data preparation off to reuse the verified splits. This publishes models, "
         "validation metrics and a run summary."
     )
     with st.container(horizontal=True):

@@ -22,8 +22,8 @@ Working evidence sheet for Person 4. Use the completed entries to write the depl
 
 ```sh
 uv run --script infra/verify_app.py \
-  --url "https://YOUR-APP.streamlit.app" \
-  --model "final" --view HTML \
+  --url "https://sjsu-prompt-injection-detection.streamlit.app" \
+  --model "line-v1" --view Markdown \
   --channel chrome --out /tmp/pid-deployed-evidence
 ```
 
