@@ -107,6 +107,16 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: bash infra/run_validation.sh
+      - name: Retain the fitted line model and training summary for recovery
+        if: always() && inputs.mode == 'real' && inputs.configs == 'line' && hashFiles('training/artifacts/models/cloud-line/model_card.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: line-fit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            training/artifacts/models/cloud-line/model_card.json
+            training/artifacts/models/cloud-line/model.joblib
+            training/artifacts/pipeline-experiments.csv
+            training/runs/line/
       - name: Collect aggregate results and TensorBoard logs
         if: inputs.mode != 'sample'
         run: |
