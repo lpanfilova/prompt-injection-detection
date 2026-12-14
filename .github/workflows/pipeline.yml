@@ -18,8 +18,8 @@ on:
       configs:
         description: Training configurations (fixture always checks classical)
         type: choice
-        options: [classical, classical-and-qwen, qwen]
-        default: classical
+        options: [line, classical, classical-and-qwen, qwen]
+        default: line
 permissions:
   contents: read
 concurrency:
@@ -31,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
       MODE: ${{ inputs.mode }}
       CONFIGS: ${{ inputs.configs }}
       MAX_PAIRS: ${{ inputs.max_pairs }}
@@ -55,7 +57,7 @@ jobs:
           if [[ "$MODE" == real ]]; then
             required+=(data/augment.py)
             if [[ "$PREPARE" == true ]]; then required+=(data/prepare.py); fi
-            if [[ "$CONFIGS" != classical ]]; then required+=(training/configs/qwen_head.yaml); fi
+            if [[ "$CONFIGS" == *qwen ]]; then required+=(training/configs/qwen_head.yaml); fi
           fi
           missing=0
           for file in "${required[@]}"; do
@@ -63,7 +65,7 @@ jobs:
           done
           exit "$missing"
       - name: Cache the public Qwen checkpoint
-        if: inputs.mode == 'real' && inputs.configs != 'classical'
+        if: inputs.mode == 'real' && contains(inputs.configs, 'qwen')
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B-Base
