@@ -65,22 +65,26 @@ def binary_metrics(actual, predicted, scores=None):
     }
 
 
+def pair_positions(frame):
+    """Return the row positions of complete pairs in benign, injected order."""
+    actual = frame["label"].to_numpy()
+    pairs = [positions[np.argsort(actual[positions])]
+             for positions in frame.groupby("pair_id", sort=True).indices.values()
+             if len(positions) == 2 and set(actual[positions]) == {0, 1}]
+    return np.asarray(pairs, dtype=int).reshape(-1, 2)
+
+
 def operating_metrics(frame, prediction, stats, *, threshold_policy=None):
     """Score complete pairs and report the observed operating point without changing its cutoff."""
+    pairs = pair_positions(frame)
     actual = frame["label"].to_numpy()
-    complete_pairs = 0
-    correct_pairs = 0
-    scored_pairs = 0
-    ranked_pairs = 0
-    for positions in frame.groupby("pair_id", sort=False).indices.values():
-        if len(positions) != 2 or set(actual[positions]) != {0, 1}:
-            continue
-        complete_pairs += 1
-        correct_pairs += int(np.array_equal(actual[positions], prediction.labels[positions]))
-        if prediction.scores is not None and np.isfinite(prediction.scores[positions]).all():
-            positive, negative = positions[np.argsort(-actual[positions])]
-            scored_pairs += 1
-            ranked_pairs += int(prediction.scores[positive] > prediction.scores[negative])
+    correct_pairs = int(np.all(actual[pairs] == np.asarray(prediction.labels)[pairs], axis=1).sum())
+    scored_pairs = ranked_pairs = 0
+    if prediction.scores is not None:
+        scores = np.asarray(prediction.scores)[pairs]
+        complete_scores = scores[np.isfinite(scores).all(axis=1)]
+        scored_pairs = len(complete_scores)
+        ranked_pairs = int((complete_scores[:, 1] > complete_scores[:, 0]).sum())
     fpr, recall = stats["false_positive_rate"], stats["recall"]
     meets_budget = fpr <= TARGET_FPR if fpr is not None else None
     uses_policy = threshold_policy == VALIDATION_FPR_POLICY
@@ -93,7 +97,7 @@ def operating_metrics(frame, prediction, stats, *, threshold_policy=None):
         "recall_at_1fpr": recall if uses_policy else None,
         "recall_within_fpr_budget": recall if meets_budget else None,
         "meets_team_target": target_met,
-        "n_complete_pairs": complete_pairs, "pair_accuracy": divide(correct_pairs, complete_pairs),
+        "n_complete_pairs": len(pairs), "pair_accuracy": divide(correct_pairs, len(pairs)),
         "n_scored_pairs": scored_pairs, "pair_ranking": divide(ranked_pairs, scored_pairs),
         **latency_percentiles(latency[np.isfinite(latency)]),
     }
@@ -127,6 +131,21 @@ def latency_by_length(prediction):
             **latency_percentiles(latency[subset & np.isfinite(latency)]),
         })
     return rows
+
+
+def performance_by_length(actual, prediction):
+    """Measure recall and false-positive rate in the same character bins as latency."""
+    chars = np.asarray(prediction.page_details.get("n_chars", []), dtype=float)
+    if not len(chars):
+        return []
+    results = []
+    for minimum, maximum in LENGTH_BINS:
+        selected = np.isfinite(chars) & (chars >= minimum) & (chars <= (np.inf if maximum is None else maximum))
+        stats = binary_metrics(actual[selected], prediction.labels[selected])
+        results.append({"min_chars": minimum, "max_chars": maximum, **{
+            name: stats[name] for name in ("n_samples", "positives", "negatives", "recall", "false_positive_rate")
+        }})
+    return results
 
 
 def report_by_label(actual, predicted):

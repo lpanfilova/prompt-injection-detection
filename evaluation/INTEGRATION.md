@@ -70,9 +70,9 @@ Locally the same import path was exercised with 14 classical fixture bundles and
 1. The fixture workflow calls `--demo --out evaluation/results --seed 42` and stages `evaluation/results/demo`. The private sample path passes absolute model and split paths and keeps compatibility exports under its own output. The live validation workflow passes `--split val --models ... --train-data ... --val-data ... --augmentation-metadata ... --experiments ... --out evaluation/results --batch-size 1 --seed 42`.
 2. Consume only a completed run. Open `run_metadata.json`, `metrics/model_comparison.csv`, `metrics/metrics.json`, `charts/chart_status.json`, and the relative PNGs under `charts/`. The staged table already contains `model_name`, `recall_at_1fpr`, `false_positive_rate`, `precision`, `f1` and `roc_auc`. Read the observed FPR beside recall at the frozen validation cutoff.
 3. `infra/pipeline_artifacts.py` accepts the synthetic demo in fixture mode and live `real/val` in real mode. It reads the workflow SHA, copies the configured experiment CSV, and stages training and evaluation events separately. It leaves per-page predictions, error tables, and fixtures in the originating run. The Streamlit app reads the staged report. Set `EVAL_RESULTS_DIR` to the completed directory or set the Hub results path and revision for published aggregates.
-4. When P4 wants these fields in the published provenance and app header, extend `public_fields` in `infra/pipeline_artifacts.py` with `dataset_scope`, `prediction_source`, and `split_audit_status`, then surface them in `app/reports.py`. Keep the private sample on its current workflow path. If enabling more validation sources in the future, require `prediction_source=live` and the approved full dataset scope before public real staging.
+4. Keep `dataset_scope`, `prediction_source`, and `split_audit_status` with the aggregate handoff. The latest app can display a completed recorded validation through `EVAL_RESULTS_DIR`. Coordinate hosted result metadata and publication settings with Person 4.
 
-Ruff 0.14.10 and the fixture suite were run locally. The simulated real staging path and headless Streamlit view used the current consumers. The Actions workflow still needs the P2 trainer/config merge and, for real mode, Person 1's `data.augment` entry point. Hosted TensorBoard and EC2 remain external checks. The shared layout and required fields are documented in the output schema. [Output schema](OUTPUT_SCHEMA.md) · [Workflow](../.github/workflows/pipeline.yml)
+Person 2's trainer and Person 1's augmentation entry point are on main. The fixture and real report interfaces were reviewed against `origin/main` at `5e84a8c`. Person 4's publication helper needs genuine training event files in addition to the evaluation event files. The current frozen release supplies model files and cards. Hosted TensorBoard and the separate cloud Qwen run remain external checks. [Output schema](OUTPUT_SCHEMA.md) · [Workflow](../.github/workflows/pipeline.yml)
 
 ## Remaining Person 3 tasks
 
@@ -80,17 +80,17 @@ Ruff 0.14.10 and the fixture suite were run locally. The simulated real staging 
 | --- | --- | --- |
 | P3-01 (#25) | Eight chart types, 150 DPI, aligned native data and an explicit pilot adapter. | Attach approved pilot figures to the team issue when the team is ready for review. |
 | P3-02 (#26) | The CLI and summary report the 90% recall and 1% FPR success criteria. | Write the CRISP-DM business context and explain false alarms, missed injections, and measurement scope. |
-| P3-03 (#27) | Frozen metrics, pair and latency reports, TensorBoard PR/scalars/images, and both output layouts. | Verify the trusted `v0` bundle if supplied, real `v1` and Qwen validation, CI, and published TensorBoard. |
-| P3-04 (#28) | Matched validation F1 ablations and CV tuning sweeps from native logs. | Use the shared full-data validation logs to complete the PR-AUC and recall heatmaps, augmentation plots, Qwen learning curve, cost-quality charts, and HParams figures. |
-| P3-05 (#29) | Metadata-based error and attack reports, aligned cohorts, and training coverage diagnostics. | Finish page-length error rates, the paired-score plot, and approved error examples. Run controlled leave-one-domain-category-out and leave-one-attack-type-out experiments. |
-| P3-06 (#30) | The final-test CLI checks the freeze attestation and split flags. | Freeze models and thresholds with P2. Add 95% intervals by resampling whole test pairs, then run the real test split once and preserve that run's metadata. |
+| P3-03 (#27) | Three verified recorded full-validation reports, live classical validation, TensorBoard PR/scalars/images, and both output layouts. [Recorded aggregate](validation_summary.csv) | Obtain the fitted `v0` bundle and production training events. Run a fresh full live Qwen validation on the cloud host and coordinate publication with Person 4. |
+| P3-04 (#28) | Matched validation ablations, CV tuning sweeps, validation quality heatmaps, Qwen-head fractions, and logged cost versus quality. | Obtain production HParams events. The full-data experiment log lacks a strictly matched word/character pair. |
+| P3-05 (#29) | Domain and attack breakdowns, page-length error rates, paired-score plot, and private score extremes. | Review permitted error examples privately. Controlled leave-one-category-out results need independently fitted runs under an agreed protocol. |
+| P3-06 (#30) | Freeze attestation, a once-per-release ledger, and 95% intervals from 1,000 shared pair resamples. Synthetic tests exercise these controls. | The official held-out run remains pending. |
 | P3-07 (#31) | The outputs supply aggregate tables and figures. | Write the assigned report sections and assemble approved figures for the slides and presentation after P3-02 and P3-04 through P3-06 finish. |
 
 For P3-05 use `training.train.train_one`, which imports the function from `training.classical` on `p2/integration`. For each excluded category, remove its entire pair or connected group and derived augmented pages from training. Select the threshold on validation groups that exclude the reserved category. Report the simulated target cohort with denominators and suitable benign counterparts. This requires a new fit per holdout and an agreed protocol. The current `training_exposure` labels describe existing model cohorts.
 
 ## Split the review into task branches
 
-Keep `feature/model-evaluation` as the complete integration backup. Use a fresh chart branch from `origin/main` and a stacked evaluator branch to keep each PR reviewable.
+Keep the existing feature backup and submit the evaluation-only change for the #65 handoff. The scoped PR can include the aggregate validation CSV and reference the generated figures and event files from the run.
 
 ```bash
 git branch backup/person3-evaluation feature/model-evaluation

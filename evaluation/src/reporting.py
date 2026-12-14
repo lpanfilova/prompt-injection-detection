@@ -47,7 +47,8 @@ def write_error_report(path, run, results, tables):
     """Summarize the mistakes and cohort rates from the private error tables."""
     repeated = tables["repeated_errors"]
     summary = tables["error_summary"]
-    lines = ["# Held-out error analysis", "", *run_banner(run), "",
+    title = "# Validation error analysis" if run["evaluation_split"] == "val" else "# Held-out error analysis"
+    lines = [title, "", *run_banner(run), "",
              f"{repeated['entry_id'].nunique()} evaluated examples were misclassified by at least two of "
              f"the {len(results)} evaluated models.", ""]
     for result in results:

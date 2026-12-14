@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 import json
+from math import isfinite
 from statistics import mean
 
 import pandas as pd
@@ -14,7 +15,9 @@ BASE_SETTINGS = ("model_family", "input_column", "feature_type", "augmentation",
 SETTINGS = (*BASE_SETTINGS, "hyperparameters")
 REQUIRED = ("split", "model_family", "input_column", "feature_type", "augmentation", "hyperparameters", "f1")
 TEAM_REQUIRED = ("family", "model", "view", "features", "augmentation", "params_json", "val_f1")
-TEAM_METRICS = ("cv_pr_auc", "val_pr_auc", "val_recall_at_1fpr")
+TEAM_METRICS = ("cv_pr_auc", "val_pr_auc", "val_recall_at_1fpr", "val_fpr")
+EXPERIMENT_COSTS = ("fit_seconds", "p50_ms", "n_train")
+ANALYSIS_FIELDS = (*SETTINGS, "f1", *TEAM_METRICS, "run_id", *EXPERIMENT_COSTS)
 TEAM_BOOKKEEPING = {
     "augmentation", "view", "features", "model", "data", "data_tag", "stage", "n_features", "n_train_pairs",
     "source_trial", "trial", "fold_pr_auc", "fold_fit_seconds", "cv_pr_auc_std", "feature_seconds_share",
@@ -98,6 +101,8 @@ def validation_rows(path, *, allow_synthetic=False):
                 "model_family": family, "input_column": column,
                 "feature_type": FEATURE_ALIASES.get(feature, feature), "augmentation": augmentation,
                 "comparison_group": comparison_group, "hyperparameters": json_key(params), "f1": f1, **metrics,
+                "run_id": row.get("run_id", ""),
+                **{key: number_or_none(row.get(key, ""), key) for key in EXPERIMENT_COSTS},
             }
             if cv_trial:
                 if f1 is not None or any(metrics[key] is not None for key in ("val_pr_auc", "val_recall_at_1fpr")):
@@ -112,8 +117,18 @@ def validation_rows(path, *, allow_synthetic=False):
         except (TypeError, ValueError) as exc:
             # +2 accounts for the header and human-facing 1-based numbering.
             raise ValueError(f"Experiment data record {index + 2}: {exc}") from exc
-    columns = [*SETTINGS, "f1", *TEAM_METRICS]
-    return pd.DataFrame(result, columns=columns), pd.DataFrame(cv_trials, columns=columns), int((~validation).sum())
+    return (pd.DataFrame(result, columns=ANALYSIS_FIELDS), pd.DataFrame(cv_trials, columns=ANALYSIS_FIELDS),
+            int((~validation).sum()))
+
+
+def number_or_none(value, name):
+    """Parse an optional nonnegative measured cost or sample count."""
+    if value == "":
+        return None
+    number = float(value)
+    if not isfinite(number) or number < 0:
+        raise ValueError(f"{name} must be finite and nonnegative.")
+    return number
 
 
 def unit_metric(value, name):
@@ -195,7 +210,7 @@ def analyze_experiments(path, output, *, allow_synthetic=False):
               "cv_trial_rows": 0, "validation_f1_ranges": [], "matched_comparisons": {},
               "hyperparameter_sweeps": 0, "warnings": []}
     pairs, sweeps = [], []
-    frame = pd.DataFrame(columns=[*SETTINGS, "f1", *TEAM_METRICS])
+    frame = pd.DataFrame(columns=ANALYSIS_FIELDS)
     cv_trials = frame.copy()
     if path is None or not path.is_file():
         report["reason"] = "Optional validation experiment CSV was not supplied or does not exist."

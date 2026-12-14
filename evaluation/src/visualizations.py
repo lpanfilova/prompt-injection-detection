@@ -1,5 +1,7 @@
 """Render publication-ready PNGs with an off-screen Matplotlib backend."""
 
+from collections import defaultdict
+import json
 from pathlib import Path
 from textwrap import shorten, wrap
 
@@ -16,7 +18,7 @@ from sklearn.calibration import calibration_curve
 from sklearn.metrics import precision_recall_curve, roc_curve
 
 from .experiments import COMPARISONS
-from .metrics import TARGET_FPR
+from .metrics import TARGET_FPR, pair_positions
 
 SWEEPS_IN_CHART = 8
 PAIRS_IN_CHART = 16
@@ -377,6 +379,34 @@ def plot_latency_by_length(charts, predictions):
     charts.save("latency_by_page_length.png", fig, "Per-page latency and input length")
 
 
+def plot_pair_scores(charts, frame, predictions):
+    """Compare paired scores in aggregate bins without displaying page identities."""
+    positions = pair_positions(frame)
+    available = {}
+    for name, prediction in predictions.items():
+        if prediction.scores is not None:
+            scores = prediction.scores[positions]
+            complete = scores[np.isfinite(scores).all(axis=1)]
+            if len(complete):
+                available[name] = complete
+    if not available:
+        charts.skip("pair_rankings.png", "Paired comparisons require a benign and injected score for each pair.")
+        return
+    columns = min(3, len(available))
+    rows = (len(available) + columns - 1) // columns
+    fig, axes = plt.subplots(rows, columns, squeeze=False, figsize=(4.5 * columns, 3.8 * rows))
+    for ax, (name, scores) in zip(axes.flat, available.items()):
+        lo, hi = min(float(scores.min()), 0.0), max(float(scores.max()), 1.0)
+        bins = ax.hexbin(*scores.T, gridsize=24, extent=(lo, hi, lo, hi), mincnt=1,
+                         cmap=sns.light_palette(charts.colors[name], as_cmap=True))
+        ax.plot([lo, hi], [lo, hi], color="#6b7280", linestyle="--", linewidth=1)
+        ax.set(xlabel="Benign score", ylabel="Injected score", title=f"{name} (n={len(scores)})")
+        fig.colorbar(bins, ax=ax, label="Pairs")
+    for ax in list(axes.flat)[len(available):]:
+        ax.axis("off")
+    charts.save("pair_rankings.png", fig, "Benign and injected scores within pairs")
+
+
 def configuration_label(row):
     """Summarize a recorded experiment configuration for a plot label."""
     config = " · ".join(str(row.get(field, "")) for field in
@@ -463,3 +493,81 @@ def plot_validation(charts, report, pairs, sweeps):
                 if len(shown) < len(all_sweeps) else None)
         charts.save("ablation/hyperparameter_tuning.png", fig, "Single-parameter experiment sweeps",
                     experiment=True, note=note)
+
+
+def plot_validation_grid(charts, trials):
+    """Use one recorded validation cohort for the feature and view heatmaps."""
+    original = trials[trials["augmentation"].eq("original") & trials["comparison_group"].notna()
+                      & trials["val_pr_auc"].notna()]
+    available = list(original.groupby("comparison_group", sort=True))
+    if not available:
+        charts.skip("ablation/validation_quality.png", "No comparable validation PR-AUC records.")
+        return
+    cohort, group = max(available, key=lambda item: len(item[1]))
+    group = group.assign(view_features=group["input_column"] + " · " + group["feature_type"])
+    within_budget = group[group["val_fpr"].le(TARGET_FPR)]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    for ax, rows, key, label in (
+        (axes[0], group, "val_pr_auc", "PR-AUC"),
+        (axes[1], within_budget, "val_recall_at_1fpr", "Recall with FPR ≤ 1%"),
+    ):
+        matrix = rows.pivot_table(index="model_family", columns="view_features", values=key, aggfunc="max")
+        if matrix.empty:
+            ax.text(0.5, 0.5, "No measured results", ha="center", va="center", transform=ax.transAxes)
+            ax.axis("off")
+        else:
+            sns.heatmap(matrix, ax=ax, vmin=0, vmax=1, annot=True, fmt=".1%", cmap="Blues")
+            ax.set(xlabel="", ylabel="")
+            ax.tick_params(axis="x", labelrotation=30)
+        ax.set_title(label)
+    charts.save("ablation/validation_quality.png", fig, "Best recorded quality by model, features and view",
+                experiment=True, note=f"Original training · {cohort}")
+
+
+def plot_learning_curve(charts, trials):
+    """Compare reported training fractions for a fixed Qwen-head recipe."""
+    series = defaultdict(list)
+    varied = {"ablation", "name", "fraction", "best_epoch", "epochs_run", "seconds_per_epoch"}
+    for row in trials.dropna(subset=["n_train", "val_pr_auc", "comparison_group"]).to_dict("records"):
+        params = json.loads(row["hyperparameters"])
+        if params.get("ablation") not in ("main", "learning_curve") or "fraction" not in params:
+            continue
+        fixed = json.dumps({key: value for key, value in params.items() if key not in varied}, sort_keys=True)
+        cohort = row["comparison_group"].replace("-dirty/val-", "/val-")
+        key = (row["model_family"], row["input_column"], row["feature_type"], cohort, fixed)
+        series[key].append(row)
+    candidates = [rows for rows in series.values() if len({row["n_train"] for row in rows}) > 1]
+    if not candidates:
+        charts.skip("ablation/learning_curve.png", "No published training-fraction series with a matching recipe.")
+        return
+    points = sorted(max(candidates, key=len), key=lambda row: row["n_train"])
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for index, (key, label) in enumerate((("val_pr_auc", "PR-AUC"), ("val_recall_at_1fpr", "Recall with FPR ≤ 1%"))):
+        measured = [row for row in points if np.isfinite(row[key])
+                    and (index == 0 or row["val_fpr"] <= TARGET_FPR)]
+        ax.plot([row["n_train"] for row in measured], [row[key] for row in measured],
+                marker="o", color=PALETTE[index], label=label)
+    ax.set(xlabel="Training pages for the Qwen head", ylabel="Validation score", ylim=(0, 1))
+    ax.yaxis.set_major_formatter(PercentFormatter(1))
+    ax.legend()
+    charts.save("ablation/learning_curve.png", fig, "Published Qwen-head training fractions", experiment=True,
+                note="The recipe matches across logged fractions. Some rows recorded a dirty training checkout.")
+
+
+def plot_experiment_cost(charts, trials, published_runs):
+    """Compare logged costs and validation PR-AUC for the verified frozen runs."""
+    rows = trials[trials["run_id"].isin(published_runs)].dropna(subset=["val_pr_auc"])
+    if rows.empty or not rows[["fit_seconds", "p50_ms"]].notna().any().any():
+        charts.skip("ablation/cost_vs_quality.png", "No measured costs for the recorded models.")
+        return
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.5), sharey=True)
+    for ax, key, label in zip(axes, ("fit_seconds", "p50_ms"), ("Reported fit seconds", "Median milliseconds per page")):
+        for row in rows.dropna(subset=[key]).to_dict("records"):
+            name = published_runs[row["run_id"]]
+            ax.scatter(row[key], row["val_pr_auc"], color=charts.colors[name], label=name)
+        ax.set(xlabel=label, ylabel="Validation PR-AUC", ylim=(0, 1.05))
+        ax.yaxis.set_major_formatter(PercentFormatter(1))
+        if ax.collections:
+            ax.legend(fontsize=8)
+    charts.save("ablation/cost_vs_quality.png", fig, "Logged cost and quality of the frozen models", experiment=True,
+                note="Fit phases and per-page timing samples vary by producer run.")

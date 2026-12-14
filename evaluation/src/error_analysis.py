@@ -41,6 +41,21 @@ def group_error_summary(domain_rows, attack_rows):
     return pd.DataFrame(output, columns=GROUP_ERROR_FIELDS)
 
 
+def score_extremes(specs, frame, predictions):
+    """Select the ten highest benign and lowest injected scores per model for private review."""
+    columns = ["entry_id", "pair_id", "label", "domain", "attack_type", "model_name", "score", "prediction"]
+    selected = []
+    for spec in specs:
+        prediction = predictions[spec.model_name]
+        if prediction.scores is None:
+            continue
+        scores = frame.assign(model_name=spec.model_name, score=prediction.scores, prediction=prediction.labels)
+        for label in (0, 1):
+            rows = scores[scores["label"].eq(label) & scores["score"].notna()]
+            selected.append(rows.sort_values(["score", "entry_id"], ascending=[label == 1, True]).head(10)[columns])
+    return pd.concat(selected, ignore_index=True) if selected else pd.DataFrame(columns=columns)
+
+
 def analyze_errors(specs, test, predictions, domain_rows, attack_rows, output):
     """Export errors and use declared probability scores for confidence analysis."""
     errors = pd.concat(
@@ -68,6 +83,7 @@ def analyze_errors(specs, test, predictions, domain_rows, attack_rows, output):
         "high_confidence_errors": high_confidence,
         "repeated_errors": repeated,
         "error_summary": summary,
+        "score_extremes": score_extremes(specs, test, predictions),
     }
     for name, table in tables.items():
         table.to_csv(output / f"{name}.csv", index=False)

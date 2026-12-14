@@ -124,6 +124,8 @@ def staged_run(output: Path, data_source: str, *, evaluation_split="test", predi
                 prior = read_json(output / METADATA)
             except (OSError, ValueError):
                 prior = {}
+            if isinstance(prior, dict) and prior.get("is_final_test") is True:
+                raise ValueError(f"{output} contains completed final test results and cannot be overwritten.")
             legacy_source = "recorded" if evaluation_split == "pilot" else "live"
             if (not isinstance(prior, dict) or prior.get("producer") != PRODUCER
                     or prior.get("data_source") != data_source
@@ -145,6 +147,28 @@ def staged_run(output: Path, data_source: str, *, evaluation_split="test", predi
                     (stage / name).mkdir()
             yield stage
             publish(stage, output, managed)
+
+
+@contextmanager
+def guard_final_test(folder, test_checksum, run_id, output):
+    """Allow one scoring attempt per verified held-out release in this checkout."""
+    folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / f"{test_checksum}.json"
+    with marker.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another final test run is underway for this release.") from None
+        if marker.exists():
+            raise ValueError(f"This final test release already has a scoring attempt recorded at {marker}.")
+
+        def begin_scoring():
+            """Reserve the attempt immediately before inference, after input checks."""
+            with marker.open("x", encoding="utf-8") as stream:
+                json.dump({"run_id": run_id, "output_dir": str(output), "test_sha256": test_checksum}, stream)
+                stream.write("\n")
+
+        yield begin_scoring
 
 
 def protect_inputs(paths, output, *, compatibility_exports=False):

@@ -1,6 +1,6 @@
 # Model evaluation for prompt injection detection
 
-This is Person 3's contribution to the CMPE255 Data Mining final project. The evaluator compares frozen classifiers on the same Markdown or HTML pages, checks split integrity, and exports results for the report and Streamlit app. It also analyzes Person 2's recorded BrowseSafe-Bench pilot and `v0` validation results while the team prepares BrowseSafe++.
+This is Person 3's contribution to the CMPE255 Data Mining final project. The evaluator compares frozen classifiers, checks split integrity for live runs, and exports results for the report and Streamlit app. The [validated comparison](validation_summary.csv) summarizes Person 2's recorded BrowseSafe++ validation results for `v1`, `final`, and `final-qwen`.
 
 ## How it works
 
@@ -11,7 +11,7 @@ flowchart LR
     audit --> infer
     infer --> metrics["Compute metrics, curves, and errors"]
     pilot["Recorded pilot config, metrics, and predictions"] --> metrics
-    recorded["Recorded v0 model card and validation predictions"] --> metrics
+    recorded["Frozen cards, recorded predictions, and validation identities"] --> metrics
     infer --> robust["Measure performance by training exposure"]
     audit --> robust
     inventory["Training augmentation inventory"] --> robust
@@ -26,6 +26,7 @@ Each model configuration specifies its raw text field and fixed decision rule. T
 | Path | Purpose |
 | --- | --- |
 | `evaluate.py`, `src/evaluate.py` | Command-line entry point and run orchestration |
+| `guarded.py` | Linux memory guard and thread limits for the evaluator |
 | `src/pilot.py` | Recorded A–C, model-card and Laya validation adapters, plus the fitted Run A adapter |
 | `src/data_loader.py`, `model_loader.py` | Split and manifest validation, leakage checks, and batched inference |
 | `src/metrics.py`, `error_analysis.py`, `robustness.py` | Overall metrics, mistake tables, and training exposure analysis |
@@ -37,15 +38,15 @@ Each model configuration specifies its raw text field and fixed decision rule. T
 
 ## Install and run
 
-Run the commands from the repository root with Python 3.12. The requirements pin the numeric, model serialization, chart, and TensorBoard dependencies to the versions used for local verification.
+Run the commands from the repository root with Python 3.12 and uv. The evaluator pins the numeric, model serialization, chart, and TensorBoard packages in `evaluation/requirements.txt`.
 
 ```bash
-python3.12 -m venv evaluation/.venv
+uv venv --python 3.12 evaluation/.venv
+uv pip install --python evaluation/.venv/bin/python -r evaluation/requirements.txt
 source evaluation/.venv/bin/activate
-python -m pip install -r evaluation/requirements.txt
 ```
 
-NumPy, pandas, and PyArrow handle data and Parquet files. Scikit-learn and Joblib load classifiers and calculate metrics. Matplotlib and Seaborn render charts using the Agg backend. Pillow and TensorBoardX write chart images and evaluation values into TensorBoard event files. The TensorBoard package provides the viewer, and pytest runs the tests.
+NumPy, pandas, and PyArrow handle data and Parquet files. Scikit-learn and Joblib load classifiers and calculate metrics. Matplotlib and Seaborn render charts using the Agg backend. Pillow and TensorBoardX write chart images and evaluation values into TensorBoard event files. The TensorBoard package provides the viewer, and pytest runs the tests. Recorded runs use the pinned evaluator environment and the exported CSVs and cards. Live validation requires the frozen detector files, matching Person 2 runtime packages, and Person 1's authorized split files.
 
 ### Synthetic demo
 
@@ -89,25 +90,57 @@ python -m evaluation.evaluate --recorded-validation training/results/v0 --seed 4
 
 Results go to `evaluation/output/recorded-val/`. The evaluator preserves the supplied predictions and accepts legacy rounding at a recorded cutoff. Newer logs retain full score precision and often time only part of the validation split. This route also accepts Laya validation directories with `run_info.json` and `predictions.csv`. The recorded exports lack the training IDs and source fields needed for an independent overlap audit.
 
-### Live validation and final test
+### Recorded BrowseSafe++ validation
 
-Stage Person 1's `train.parquet`, `val.parquet` and `manifest.json` under `data/processed/`. Stage the trusted `v1` and `qwen-head` folders under `training/artifacts/models/` and install their training runtime. Validation is the default. `--models` also accepts explicit directories, and `--model-root` changes the search root for short names. Legacy split inputs and `--model-manifest` remain supported.
+The prediction CSVs are in Person 2's `training/results/` tree. Fetch just the frozen cards and, if needed, the private validation Parquet. Access to the private dataset requires an approved Hugging Face account.
 
 ```bash
-python -m evaluation.evaluate --models v1,qwen-head --split val --out evaluation/results \
+uv pip install --python evaluation/.venv/bin/python 'huggingface-hub==2.7.0'
+hf download sjsu-prompt-injection-detection/pid-detector \
+  v1/model_card.json final/model_card.json final-qwen/model_card.json \
+  --revision 96309729d4e21bac08ff22de216f89ce93794a60 \
+  --local-dir evaluation/input/frozen-cards --max-workers 1
+
+hf download sjsu-prompt-injection-detection/pid-data splits/v1/val.parquet \
+  --repo-type dataset --revision 78554c701e757731619ff89640aa55d3258cfb81 \
+  --local-dir evaluation/input/validation-release --max-workers 1
+```
+
+Use the same source order for the prediction directories and model cards. A local `data/processed/val.parquet` from the pinned release can be used in place of the downloaded copy.
+
+```bash
+python -m evaluation.evaluate \
+  --recorded-validation training/results/tuning/processed-tuned-logreg-char-markdown-none \
+  --recorded-validation training/results/line_model \
+  --recorded-validation training/results/line_qwen_v2 \
+  --recorded-card evaluation/input/frozen-cards/v1/model_card.json \
+  --recorded-card evaluation/input/frozen-cards/final/model_card.json \
+  --recorded-card evaluation/input/frozen-cards/final-qwen/model_card.json \
+  --val-data evaluation/input/validation-release/splits/v1/val.parquet \
+  --experiments training/results/experiments.csv \
+  --out evaluation/output/recorded-release
+```
+
+The evaluator checks the validation file against Person 1's release checksum, aligns entry IDs, pair IDs, and labels, and reads domain and attack metadata. It verifies each experiment's revision, view, row count, and exact cutoff. The v1 refit alias comes from its card's `source_run_id`. The line classifiers use the IDs produced by their saved training settings and commit prefix. The Qwen metrics sidecar also identifies the recorded run and cutoff. The evaluator recalculates metrics from the per-page scores and decisions. It preserves the recorded decisions when a rounded score lands at the cutoff.
+
+The comparison covers 2,000 pages in 1,000 pairs. The cards are named `v1`, `line-v1`, and `line-qwen-v2` inside the published `v1`, `final`, and `final-qwen` folders. The timing summaries use 200, 2,000, and 50 trainer-timed pages, respectively. Archived validation verifies page membership and labels. Training exposure and independent overlap remain unverified by the recorded export.
+
+### Memory-efficient live validation
+
+Stage each trusted classical detector under `training/artifacts/models/` and use Person 1's prepared train and validation files. The evaluator scans split and augmentation text in bounded Parquet batches for the overlap audit. It keeps only the configured validation text view for scoring. Install the pinned training runtime for the detector family.
+
+```bash
+run=$(mktemp -d evaluation/output/live-classical.XXXXXX)
+for model in v1 final; do
+  python -m evaluation.guarded --memory-log "$run/$model-memory.json" -- \
+    --models "$model" --split val --batch-size 1 --seed 42 \
     --train-data data/processed/train.parquet --val-data data/processed/val.parquet \
-    --experiments training/results/experiments.csv --batch-size 1 --seed 42
+    --augmentation-metadata data/processed/train_augmented.parquet \
+    --experiments training/results/experiments.csv --out "$run/$model"
+done
 ```
 
-For P3-06, run the held-out command only after Person 2 confirms the final configurations and thresholds and the confidence-interval procedure is ready. Supply the actual approved model-card directories or frozen manifest. The public placeholder and development sample are validation inputs.
-
-```bash
-python -m evaluation.evaluate --split test --confirm-frozen \
-    --model-manifest evaluation/input/frozen-models.json \
-    --experiments training/results/experiments.csv --batch-size 1 --seed 42
-```
-
-Live outputs default to `evaluation/output/val/` and `evaluation/output/test/`. Supply `--augmentation-metadata data/processed/train_augmented.parquet` when it describes the model's augmented training. Explicit validation output adds the issue #27 copies under `val/` and `summary.md`, alongside the canonical files Person 4 reads. Live team validation at `--out evaluation/results` also copies event files to `runs/eval-val/<run_id>/`. Sample, fixture, and recorded runs keep their copies inside the chosen output directory. `run_metadata.json` is the completion marker.
+The Linux guard uses one worker, one CPU thread by default, a 6 GiB process RSS cap, a 4 GiB guest RAM reserve, and a 128 MiB swap growth limit. Each model exits before the next starts. Pass `--models` an explicit directory or use `--model-root` to locate short names. Use `--augmentation-metadata` when the published inventory is available. The P3-06 final test is a separate, once-per-release task with freeze attestation and paired confidence intervals.
 
 ### Fitted Run A pilot bundle
 
@@ -151,7 +184,7 @@ Include `entry_id`, `pair_id`, `markdown`, or `html` where available. The evalua
 
 ## Person 2 model interfaces
 
-`--models` delegates to `training.detector.load_detector`, uses the card's `view`, and applies its stored `score >= threshold` rule once per page. The native sklearn loader restores the fitted preprocessing and class-1 scoring. Person 2's calibrated SVM uses `predict_proba`, and the legacy decision-function fallback uses the detector's sigmoid scale. Keyword scores are rule shares. Qwen bundles use `head.pt` and `qwen.json` with the pinned backbone and token policy. Keep the required custom modules and runtime versions from the training revision available.
+`--models` delegates to `training.detector.load_detector`, uses the card's `view`, and applies its stored `score >= threshold` rule once per page. The native sklearn loader restores the fitted preprocessing and class-1 scoring. Person 2's calibrated SVM uses `predict_proba`, and the legacy decision-function fallback uses the detector's sigmoid scale. Keyword scores are rule shares. Page-level Qwen heads use `head.pt` and `qwen.json`. The published line cascade uses `line_model.joblib`, `head.joblib`, `stacker.joblib`, and `qwen.json`. The Qwen config pins the backbone and token policy. Keep the required custom modules and runtime versions from the training revision available.
 
 For a fitted scikit-learn pipeline, use the [model manifest template](input/model_manifest.example.json) and fill in the delivered paths and validation-selected settings. The root object has a nonempty `models` array and optional `schema_version` of 1. Each row is one frozen model configuration.
 
@@ -235,23 +268,51 @@ A model-card training-manifest mismatch or a different training-pair count makes
 
 ## TensorBoard
 
-From the activated virtual environment, launch the viewer with the demo log directory.
+From the activated virtual environment, inspect or view the local recorded validation events.
 
 ```bash
-tensorboard --logdir evaluation/results/demo/tensorboard --host 127.0.0.1 --port 6006
+tensorboard --inspect --logdir evaluation/output/recorded-release/tensorboard
+tensorboard --logdir evaluation/output/recorded-release/tensorboard --host 127.0.0.1 --port 6006
 ```
 
 For an explicit output, point `--logdir` at its `tensorboard/` directory or the issue #27 `runs/eval-val/` copy. Select `comparison` for model comparisons and calibration. Each model run contains its scalars, confusion matrix, configuration, and a native PR curve if ranking scores are available. Its PR-axis note explains when the plugin uses normalized distinct-score ranks. The actual cutoffs and exported scores stay in their original units. [TensorBoard on port 6006](http://127.0.0.1:6006/)
 
-## Run on a Linux EC2 host
+## Full Qwen validation on a cloud host
 
-Person 4 can stage the same local inputs on a Linux EC2 instance or a Linux CI runner. Keep the relative model paths valid and install the matching training runtime. Run from the repository root. The charts use an off-screen backend. Check the exit code and `run_metadata.json` before publishing the run. The recorded pilot and standard scikit-learn route run without PyTorch.
+Use a private Linux machine with at least 32 GiB of RAM and a supported CUDA GPU, an approved account for the private dataset, and the evaluation checkout. The following commands stage the pinned frozen model and Person 1's train and validation release. They keep the Linux memory guard and use two CPU threads.
 
-For local TensorBoard inspection, Person 4 can copy the event directory from EC2 or forward port 6006 through an existing SSH connection while TensorBoard listens on `127.0.0.1` on the instance.
+```bash
+mkdir -p evaluation/output
+run=$(mktemp -d evaluation/output/qwen-cloud.XXXXXX)
+grep -E '^(torch|transformers|accelerate|huggingface-hub|pyyaml)==' training/requirements.txt > "$run/runtime.txt"
+uv pip install --python evaluation/.venv/bin/python --torch-backend auto -r "$run/runtime.txt"
+python -c 'import torch; assert torch.cuda.is_available(), "A CUDA runtime is required for this command."'
+
+python -m data.fetch_release --out data/processed
+hf download sjsu-prompt-injection-detection/pid-detector \
+  --revision 96309729d4e21bac08ff22de216f89ce93794a60 --include 'final-qwen/*' \
+  --local-dir training/artifacts/models --max-workers 1
+hf download Qwen/Qwen3.5-0.8B-Base config.json tokenizer.json tokenizer_config.json \
+  model.safetensors.index.json model.safetensors-00001-of-00001.safetensors \
+  --revision dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68 --max-workers 1
+
+HF_HUB_OFFLINE=1 python -m evaluation.guarded --threads 2 --memory-log "$run/memory.json" -- \
+  --models final-qwen --split val --batch-size 1 --seed 42 --out "$run/validation"
+```
+
+The pinned CUDA installation and this full inference command are a cloud handoff. Local WSL verification reached the 400-page log checkpoint before the RAM reserve stopped the run. The published Qwen validation numbers in this README's comparison come from the verified recorded export.
 
 ## Outputs and Person 4 integration
 
-Use the [output schema](OUTPUT_SCHEMA.md) for filenames, metric keys, and examples of unavailable fields. The [team handoff](INTEGRATION.md) lists the inputs each person supplies and the files Person 4 can display directly.
+Use the [output schema](OUTPUT_SCHEMA.md) for the full field mapping. A completed run has `run_metadata.json`, comparison and metric tables under `metrics/`, PNGs and status under `charts/`, private error tables under `errors/`, and event files under `tensorboard/`. An explicit validation output also adds `val/metrics.json`, `val/comparison.csv`, `val/charts/`, and `summary.md`. Real live runs at `evaluation/results` copy validation events to `runs/eval-val/<run_id>/`. Other explicit output paths keep their event copies under the run directory.
+
+Point Person 4's local app at the completed report.
+
+```bash
+EVAL_RESULTS_DIR="$PWD/evaluation/output/recorded-release" streamlit run app/app.py
+```
+
+The app reads the run marker, comparison CSV, chart index, and PNGs. Preserve `evaluation_split`, `dataset_scope`, and `prediction_source` when packaging results. Share only approved aggregates. Page IDs, per-page predictions, error examples, credentials, model binaries, and BrowseSafe++ rows stay private. Real publication staging also requires Person 2's training event files. [Team handoff](INTEGRATION.md)
 
 ## Troubleshooting
 
@@ -268,4 +329,7 @@ Use the [output schema](OUTPUT_SCHEMA.md) for filenames, metric keys, and exampl
 
 ## Current limitations
 
-Local verification covered the public recorded pilot and placeholder, recorded Laya, the standalone demo, and live classical detectors fitted only on Person 1's synthetic fixture. The real sample and full validations require authorized splits and the fitted bundles. Person 4's staging and dashboard contracts were exercised locally. GitHub Actions, hosted TensorBoard, and EC2 execution remain to be verified with team inputs. See the handoff for later experiment and reporting work. [Team integration](INTEGRATION.md)
+- The fitted `v0` bundle and production training TensorBoard events were absent from the checked artifacts. The `v0` recorded validation and genuine fixture training events are available.
+- The archive supports validation subgroup and page-length analysis. Controlled leave-one-domain or leave-one-attack-type comparisons need dedicated fits and evaluation inputs from the agreed holdout protocol.
+- Trainer timings cover different page counts and reflect the producer's runtime. The completed WSL classical validation has separate live timing and metrics.
+- Full live Qwen validation, the official held-out run, and production Actions and Hub publication remain separate tasks.

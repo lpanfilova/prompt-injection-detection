@@ -98,8 +98,9 @@ def test_end_to_end_demo_output_contract(demo_output):
     assert "Synthetic demo" in (output / "reports" / "error_analysis.md").read_text(encoding="utf-8")
 
     charts = read_json(output / "charts" / "chart_status.json")["charts"]
-    assert len(charts) == 22
-    skipped = {"latency_percentiles.png", "latency_by_page_length.png"}
+    assert {"pair_rankings.png", "domain_performance.png"} <= charts.keys()
+    skipped = {"latency_percentiles.png", "latency_by_page_length.png",
+               "ablation/learning_curve.png", "ablation/cost_vs_quality.png"}
     for name, row in charts.items():
         if name in skipped:
             assert row["status"] == "skipped" and row["path"] is None
@@ -110,6 +111,10 @@ def test_end_to_end_demo_output_contract(demo_output):
             picture.verify()
     assert "Keyword baseline" in charts["roc_curves.png"]["reason"]
     assert read_json(output / "metrics" / "experiment_analysis.json")["validation_rows"] == 24
+    extremes = pd.read_csv(output / "errors" / "score_extremes.csv")
+    assert extremes.groupby(["model_name", "label"]).size().max() <= 10
+    length_rates = pd.read_csv(output / "metrics" / "performance_by_page_length.csv")
+    assert length_rates.groupby("model_name")["n_samples"].sum().eq(metadata["n_evaluated"]).all()
 
     logs = output / "tensorboard" / metadata["run_id"]
     combined = read_events(logs / "comparison")

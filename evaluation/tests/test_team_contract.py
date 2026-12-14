@@ -14,7 +14,8 @@ from sklearn.pipeline import make_pipeline
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboardX import SummaryWriter
 
-from evaluation.src.artifacts import read_json
+from evaluation.src.artifacts import guard_final_test, read_json
+from evaluation.src.bootstrap import pair_bootstrap
 from evaluation.src.data_loader import dataset_scope, read_table
 from evaluation.src.evaluate import main
 from evaluation.src.metrics import VALIDATION_FPR_POLICY, binary_metrics, latency_by_length, operating_metrics
@@ -24,6 +25,31 @@ from training.detector import save_sklearn_model
 from training.metrics import compute_metrics
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def test_pair_bootstrap_uses_shared_draws_for_model_differences():
+    """Use synthetic pairs to check the resampling unit and shared comparisons."""
+    frame = pd.DataFrame({"pair_id": ["b", "a", "b", "a"], "label": [1, 0, 0, 1]})
+    prediction = Prediction(np.array([1, 0, 1, 0]), np.array([0.9, 0.2, 0.8, 0.3]), None, {})
+    intervals, info = pair_bootstrap(frame, {"first": prediction, "second": prediction},
+                                    {"first": VALIDATION_FPR_POLICY, "second": VALIDATION_FPR_POLICY}, n_resamples=12)
+    assert info["n_pairs"] == 2 and info["n_resamples"] == 12
+    assert intervals["first"] == intervals["second"]
+    assert info["comparisons"][0]["right_minus_left"]["pair_ranking"] == {
+        "lower": 0.0, "upper": 0.0, "n_resamples": 12,
+    }
+
+
+def test_final_test_reservation_uses_a_synthetic_receipt(tmp_path):
+    """Confirm the ledger blocks a second attempt without accessing any split."""
+    receipt = "f" * 64
+    with guard_final_test(tmp_path, receipt, "preflight", tmp_path):
+        assert not (tmp_path / f"{receipt}.json").exists()
+    with guard_final_test(tmp_path, receipt, "started", tmp_path) as begin:
+        begin()
+    with pytest.raises(ValueError, match="already has a scoring attempt"):
+        with guard_final_test(tmp_path, receipt, "second", tmp_path):
+            pytest.fail("the recorded attempt must block scoring")
 
 
 @pytest.fixture(scope="module")

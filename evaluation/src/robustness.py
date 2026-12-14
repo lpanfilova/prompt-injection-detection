@@ -17,6 +17,9 @@ EXPOSURES = ("seen", "unseen", "unknown")
 
 
 def group_members(frame, column):
+    """Collect observed groups when split metadata is available."""
+    if frame is None:
+        return set()
     if column == "attack_type":
         frame = frame[frame["label"].eq(1)]
     return set(frame[column])
@@ -60,6 +63,8 @@ def analyze_exposure(test, prediction, spec, train, val, column, inventory, *, t
 
     training_groups = base_groups | extra_groups if spec.augmentation != "unknown" else set()
     coverage, coverage_reason = inventory_coverage(spec, inventory, inventory_complete)
+    if train is None:
+        training_coverage_reason = "Recorded validation lacks independent training membership evidence."
     if training_coverage_reason:
         training_groups = set()
         coverage, coverage_reason = "unverified_training", training_coverage_reason

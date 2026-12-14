@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from math import isclose
+import re
 
 import numpy as np
 import pandas as pd
@@ -199,17 +200,68 @@ def read_pilot_results(directory, *, allow_synthetic=False):
     return PilotResults(config, frame, specs, predictions, audit, metrics)
 
 
-def validation_files(directory):
+def validation_files(directory, card_path=None):
     """Find the saved model card or the Laya baseline's recorded run metadata."""
     card = directory / "model_card.json"
     run_info = directory / "run_info.json"
-    return (run_info if not card.is_file() and run_info.is_file() else card, directory / "predictions.csv")
+    return (card_path or (run_info if not card.is_file() and run_info.is_file() else card),
+            directory / "predictions.csv")
 
 
-def read_recorded_validation(directory, *, allow_synthetic=False):
+def verify_recorded_run(card, spec, run_id, experiments, n_pages):
+    """Bind each supported export ID to its card and the supplied experiment row."""
+    params = spec.hyperparameters
+    declared = {card["name"]}
+    if is_text(params.get("run_id")):
+        declared.add(params["run_id"])
+    revision = card.get("git_sha")
+    if isinstance(revision, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})(?:-dirty)?", revision):
+        prefix = revision[:7]
+        if spec.detector_family == "line-qwen":
+            declared.add(f"{card['name']}-{prefix}")
+        if experiments is not None:
+            if is_text(params.get("source_run_id")):
+                declared.add(params["source_run_id"])
+            if spec.detector_family == "sklearn" and spec.card_name == "line-v1":
+                declared.add(
+                    f"{params.get('data_tag')}-line-logreg-r{params.get('rounds')}-b{params.get('holdout_pairs')}-{prefix}"
+                )
+    if run_id not in declared:
+        raise ValueError("The export must contain validation rows for the model named in model_card.json.")
+    if experiments is not None:
+        matched = experiments[experiments["run_id"].eq(run_id)]
+        if len(matched) != 1:
+            raise ValueError(f"Expected one experiment row for recorded run {run_id!r}.")
+        row = matched.iloc[0]
+        if (not revision or row["git_sha"] != revision or row["view"] != spec.input_column
+                or float(row["threshold"]) != spec.threshold or float(row["n_val"]) != n_pages):
+            raise ValueError(f"Experiment revision, view, cutoff or validation count disagrees with {run_id!r}.")
+
+
+def verify_recorded_metrics(summary, computed):
+    """Reconcile the published metrics while allowing the producer's CSV rounding."""
+    for expected, field in {
+        "n": "n_samples", "n_pos": "positives", "n_neg": "negatives",
+        "tp": "true_positives", "fp": "false_positives", "tn": "true_negatives", "fn": "false_negatives",
+        "accuracy": "accuracy", "precision": "precision", "recall": "recall", "f1": "f1", "fpr": "false_positive_rate",
+        "pr_auc": "pr_auc", "roc_auc": "roc_auc", "recall_at_1fpr": "recall_at_1fpr",
+        "n_pairs": "n_complete_pairs", "pair_accuracy": "pair_accuracy", "pair_ranking": "pair_ranking",
+        "p50_ms": "p50_latency_ms", "p95_ms": "p95_latency_ms",
+    }.items():
+        if summary.get(expected) is not None and (
+            computed[field] is None or not isclose(float(summary[expected]), computed[field],
+                                                   abs_tol=0.00055 if expected in ("p50_ms", "p95_ms") else 5e-5)
+        ):
+            raise ValueError(f"Recorded validation disagrees with the card's {expected}.")
+
+
+def read_recorded_validation(directory, *, allow_synthetic=False, card_path=None, experiments=None):
     """Reconcile the trainer's validation predictions with its saved model or Laya run metadata."""
-    metadata_path, path = validation_files(directory)
+    metadata_path, path = validation_files(directory, card_path)
     card = read_json(metadata_path)
+    archived_card = directory / "model_card.json"
+    if metadata_path != archived_card and archived_card.is_file() and card != read_json(archived_card):
+        raise ValueError("The archived validation card disagrees with the supplied frozen model card.")
     if metadata_path.name == "run_info.json":
         # Laya has a standalone scoring command and writes no model card.
         if not isinstance(card, dict) or not isinstance(card.get("model"), dict) or not isinstance(card.get("metrics"), dict):
@@ -227,9 +279,10 @@ def read_recorded_validation(directory, *, allow_synthetic=False):
     rows = read_table(path, allow_synthetic=allow_synthetic)
     require_columns(rows, ("run_id", "entry_id", "pair_id", "split", "label", "score", "prediction",
                            "latency_ms", "n_chars", "n_tokens", "truncated"), path)
-    run_ids = {card["name"], spec.hyperparameters.get("run_id", card["name"])}
-    if rows.empty or set(rows["split"]) != {"val"} or rows["run_id"].nunique() != 1 or not set(rows["run_id"]) <= run_ids:
+    if rows.empty or set(rows["split"]) != {"val"} or rows["run_id"].nunique() != 1:
         raise ValueError("The export must contain validation rows for the model named in model_card.json.")
+    run_id = rows["run_id"].iloc[0]
+    verify_recorded_run(card, spec, run_id, experiments, len(rows))
     ids = rows["entry_id"].str.strip()
     if ids.eq("").any() or ids.duplicated().any():
         raise ValueError("Recorded validation entry IDs must be nonblank and unique.")
@@ -264,17 +317,14 @@ def read_recorded_validation(directory, *, allow_synthetic=False):
     prediction = Prediction(predicted.astype("int8"), scores, total_latency, details)
     stats = binary_metrics(actual, predicted, scores)
     stats.update(operating_metrics(frame, prediction, stats, threshold_policy=spec.threshold_policy))
-    summary = card.get("val_metrics", {})
-    for expected, field in {
-        "n": "n_samples", "tp": "true_positives", "fp": "false_positives",
-        "tn": "true_negatives", "fn": "false_negatives", "recall": "recall", "fpr": "false_positive_rate",
-        "pr_auc": "pr_auc", "roc_auc": "roc_auc", "p50_ms": "p50_latency_ms", "p95_ms": "p95_latency_ms",
-    }.items():
-        if summary.get(expected) is not None and (
-            stats[field] is None or not isclose(float(summary[expected]), stats[field],
-                                               abs_tol=0.00055 if expected in ("p50_ms", "p95_ms") else 5e-5)
-        ):
-            raise ValueError(f"Recorded validation disagrees with the card's {expected}.")
+    verify_recorded_metrics(card.get("val_metrics", {}), stats)
+    summary_path = directory / "metrics.json"
+    if spec.detector_family == "line-qwen" and summary_path.is_file():
+        summary = read_json(summary_path)
+        if (summary.get("git_sha") != card.get("git_sha") or summary.get("run_id") != run_id
+                or summary.get("stacked_val", {}).get("threshold") != spec.threshold):
+            raise ValueError("Recorded line-Qwen metrics disagree with the model revision, run ID or cutoff.")
+        verify_recorded_metrics(summary["stacked_val"], stats)
     audit = DataAudit(
         {"val": {"n_samples": len(frame), "class_counts": {"0": stats["negatives"], "1": stats["positives"]},
                  "unpaired_rows": int(frame["pair_id"].isna().sum())}},
@@ -282,5 +332,26 @@ def read_recorded_validation(directory, *, allow_synthetic=False):
     )
     config = {"dataset": spec.hyperparameters.get("train_data", "Recorded model-card dataset"),
               "view": spec.input_column, "source_splits": ["train", "val"], "seed": spec.hyperparameters.get("seed"),
-              "model_card": card}
+              "model_card": card, "recorded_run_id": run_id, "experiment_verified": experiments is not None}
     return PilotResults(config, frame, [spec], {spec.model_name: prediction}, audit, {spec.model_name: stats})
+
+
+def align_recorded_validation(exports, frame):
+    """Align every export to the same entry IDs, pair IDs and true labels."""
+    columns = ["pair_id", "label"]
+    expected = frame[columns].reset_index(drop=True)
+    predictions = {}
+    for export in exports:
+        spec, = export.specs
+        if spec.model_name in predictions:
+            raise ValueError(f"Duplicate model name in the recorded validation inputs: {spec.model_name!r}.")
+        positions = pd.Index(export.frame["entry_id"]).get_indexer(frame["entry_id"])
+        if (len(export.frame) != len(frame) or (positions < 0).any()
+                or not export.frame.iloc[positions][columns].reset_index(drop=True).equals(expected)):
+            raise ValueError(f"Recorded validation for {spec.model_name!r} disagrees on entry IDs, pair IDs or labels.")
+        prediction = export.predictions[spec.model_name]
+        predictions[spec.model_name] = replace(
+            prediction, labels=prediction.labels[positions], scores=prediction.scores[positions],
+            page_details={key: values[positions] for key, values in prediction.page_details.items()},
+        )
+    return predictions
