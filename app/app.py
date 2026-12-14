@@ -7,6 +7,7 @@ import streamlit as st
 
 # Streamlit launches scripts from app/. Make the repository's training package importable.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import theme
 from app.analyze import render_analyze
 from app.reports import about, data, design, experiments, performance, setting
 
@@ -23,13 +24,15 @@ def analyze():
 
 
 st.set_page_config(page_title="Prompt injection detector", layout="wide")
+theme.inject()
 st.navigation(
     [
         st.Page(analyze, title="Analyze", default=True),
-        st.Page(performance, title="Model performance", url_path="performance"),
+        st.Page(performance, title="Performance", url_path="performance"),
         st.Page(experiments, title="Experiments", url_path="experiments"),
-        st.Page(design, title="Design decisions", url_path="design"),
+        st.Page(design, title="Design", url_path="design"),
         st.Page(data, title="Data", url_path="data"),
-        st.Page(about, title="About and how to rerun", url_path="about"),
-    ]
+        st.Page(about, title="About", url_path="about"),
+    ],
+    position="top",
 ).run()
