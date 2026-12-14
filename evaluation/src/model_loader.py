@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
+import logging
 from math import isfinite
 from pathlib import Path
 import re
@@ -15,10 +16,17 @@ from sklearn.exceptions import InconsistentVersionWarning
 from .artifacts import MODEL_SOURCE_ATTRIBUTE, SYNTHETIC, check_input_source, read_json
 from .data_loader import TEXT_COLUMNS, is_binary_label, is_text
 
+LOGGER = logging.getLogger(__name__)
 SCORE_TYPES = ("probability", "margin", "rule_score", "ranking", "none")
 FAMILY_ALIASES = {
     "logisticregression": "logreg", "multinomialnb": "nb", "naive-bayes": "nb", "linear-svm": "svm",
     "keywords": "keyword", "qwen-head": "qwen",
+}
+DETECTOR_FILES = {
+    "sklearn": ("model.joblib",),
+    "qwen-head": ("qwen.json", "head.pt"),
+    "qwen-lora": ("qwen.json", "head.pt"),
+    "line-qwen": ("qwen.json", "line_model.joblib", "head.joblib", "stacker.joblib"),
 }
 
 
@@ -39,6 +47,8 @@ class ModelSpec:
     train_manifest_sha: str | None = None
     model_family: str | None = None
     score_type: str | None = None
+    detector_family: str | None = None
+    card_name: str | None = None
 
     @property
     def reported_score_type(self):
@@ -59,6 +69,11 @@ class ModelSpec:
             "augmentation": self.augmentation,
             "score_method": self.score_method,
             "model_family": self.model_family,
+            "detector_family": self.detector_family,
+            "card_name": self.card_name,
+            "bundle_name": self.model_path.name if self.detector_family and self.model_path else None,
+            "token_metadata_scope": {"line-qwen": "candidate_lines", "qwen-head": "page",
+                                     "qwen-lora": "page"}.get(self.detector_family),
             "score_type": self.reported_score_type,
             "threshold": self.threshold,
             "hyperparameters": self.hyperparameters,
@@ -201,6 +216,24 @@ def read_detector_spec(directory, *, allow_synthetic=False):
     return detector_spec(read_json(path), path, allow_synthetic=allow_synthetic)
 
 
+def model_files(spec):
+    """Enumerate every load-bearing file in a local estimator or detector bundle."""
+    if spec.score_method != "detector_score":
+        return [spec.model_path] if spec.model_path else []
+    directory = spec.model_path
+    card = directory / "model_card.json"
+    family = spec.detector_family or read_json(card).get("family")
+    if family not in DETECTOR_FILES:
+        raise ValueError(f"Unsupported detector family {family!r} in {card}.")
+    paths = [card, *(directory / name for name in DETECTOR_FILES[family])]
+    if family == "qwen-lora":
+        paths += sorted(path for path in (directory / "adapter").rglob("*") if path.is_file())
+    for path in paths:
+        if not path.is_file():
+            raise ValueError(f"Missing detector component: {path}")
+    return paths
+
+
 def detector_spec(card, path, *, allow_synthetic=False):
     """Adapt the card shared by saved sklearn and Qwen detectors."""
     if not isinstance(card, dict) or card.get("threshold") is None:
@@ -219,18 +252,23 @@ def detector_spec(card, path, *, allow_synthetic=False):
         if augmentation_kind(card["augmentation"]) != augmentation_kind(params["augmentation"]):
             raise ValueError(f"{path} contains contradictory augmentation settings.")
     family = str(card.get("family") or "")
-    algorithm = str(params.get("model") or family).lower()
+    line_baseline = card.get("name") == "line-v1" and family == "sklearn"
+    if augmentation is None and line_baseline:
+        # This published bundle was fitted by training.line_model on original split A.
+        augmentation = "original"
+    algorithm = str(params.get("model") or ("line" if line_baseline else family)).lower()
     model_family = FAMILY_ALIASES.get(algorithm, algorithm)
     score_type = {
         "keyword": "rule_score", "logreg": "probability", "nb": "probability",
-        "qwen": "probability", "laya": "ranking",
+        "qwen": "probability", "line": "probability", "line-qwen": "probability", "laya": "ranking",
     }.get(model_family)
     model_params = params.get("model_params")
     if model_family == "svm" and isinstance(model_params, dict) and model_params.get("calibration_folds"):
         score_type = "probability"
     spec = parse_spec({
         "model_name": name, "model_path": ".", "input_column": card.get("view"),
-        "feature_type": card.get("features") or params.get("features") or params.get("feature_kind") or family,
+        "feature_type": (card.get("features") or params.get("features") or params.get("feature_kind")
+                         or ("word+char-lines" if line_baseline else family)),
         "augmentation": (
             "original" if augmentation is None else augmentation
         ),
@@ -240,7 +278,8 @@ def detector_spec(card, path, *, allow_synthetic=False):
         "train_manifest_sha": card.get("train_manifest_sha"),
         "augmentation_expected_rows": card.get("augmentation_expected_rows"),
     }, path.parent)
-    return replace(spec, augmentation="unknown" if augmentation is None else spec.augmentation)
+    return replace(spec, augmentation="unknown" if augmentation is None else spec.augmentation,
+                   detector_family=family, card_name=card.get("name"))
 
 
 def is_model_label(value):
@@ -356,7 +395,12 @@ def predict_in_batches(estimator, spec, frame, batch_size):
     positive_index = positive_class_index(estimator) if method in ("predict_proba", "decision_function") else None
     texts = frame[spec.input_column]
     encoder = getattr(estimator, "encoder", None) if method == "detector_score" else None
-    has_token_metadata = hasattr(encoder, "last_n_tokens") and hasattr(encoder, "last_truncated")
+    # The line cascade uses tokenize()/forward() on shortlisted lines. Only
+    # page encoders populate one last_* observation per input page via encode().
+    family = estimator.card.get("family") if method == "detector_score" else None
+    has_token_metadata = family != "line-qwen" and hasattr(
+        encoder, "last_n_tokens",
+    ) and hasattr(encoder, "last_truncated")
     for offset in range(0, len(texts), batch_size):
         batch = texts.iloc[offset:offset + batch_size].tolist()
         try:
@@ -392,6 +436,9 @@ def predict_in_batches(estimator, spec, frame, batch_size):
         inference_seconds += elapsed
         if batch_size == 1:
             page_latencies.append(elapsed * 1000)
+        completed = offset + len(batch)
+        if len(texts) > 200 and (completed // 200 > offset // 200 or completed == len(texts)):
+            LOGGER.info("%s scored %d/%d pages.", spec.model_name, completed, len(texts))
     details = {"n_chars": texts.str.len().to_numpy()}
     if page_latencies:
         details["latency_ms"] = np.asarray(page_latencies)

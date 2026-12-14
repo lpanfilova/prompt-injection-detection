@@ -21,6 +21,7 @@ OVERLAP_COLUMNS = (*ID_COLUMNS, *TEXT_COLUMNS, *GROUP_COLUMNS)
 BASE_COLUMNS = (*ID_COLUMNS, "label")
 METADATA_COLUMNS = ("domain", "attack_type")
 REQUIRED_AUGMENTATION_COLUMNS = (*METADATA_COLUMNS, "label", "augmentation")
+AUDIT_BATCH_ROWS = 64
 
 
 @dataclass
@@ -126,7 +127,7 @@ def is_binary_label(value):
     return isinstance(value, Real) and not isinstance(value, bool) and value in (0, 1)
 
 
-def validate_split(frame, source, *, text_columns=TEXT_COLUMNS, require_metadata=True):
+def validate_split(frame, source, *, text_columns=TEXT_COLUMNS, require_metadata=True, row_offset=0):
     """Normalize split metadata and preserve every selected page and its raw text."""
     require_columns(frame, (*BASE_COLUMNS, *text_columns), source)
     if require_metadata:
@@ -134,7 +135,8 @@ def validate_split(frame, source, *, text_columns=TEXT_COLUMNS, require_metadata
     if frame.empty:
         raise ValueError(f"{source} is empty. Supply at least one example.")
     columns = (*BASE_COLUMNS, *TEXT_COLUMNS, *METADATA_COLUMNS, *GROUP_COLUMNS)
-    frame = frame.loc[:, [column for column in columns if column in frame]].reset_index(drop=True).copy()
+    frame = frame.loc[:, [column for column in columns if column in frame]].copy()
+    frame.index = pd.RangeIndex(row_offset, row_offset + len(frame))
     validate_values(frame["label"], is_binary_label, source, "numeric labels 0 or 1")
     validate_values(frame["entry_id"], is_identifier, source, "nonblank string or integer IDs")
     validate_values(frame["pair_id"], lambda v: is_missing(v) or is_identifier(v), source,
@@ -222,6 +224,29 @@ def read_table(path: Path, *, allow_synthetic=False, columns=None):
         raise ValueError(f"Could not read {path}: {exc}") from exc
 
 
+def parquet_batches(path, columns, *, allow_synthetic):
+    """Read projected Parquet rows in bounded, single-threaded batches."""
+    try:
+        check_input_source(path, allow_synthetic=allow_synthetic)
+        with parquet.ParquetFile(path, pre_buffer=False) as source:
+            schema = source.schema_arrow
+            check_input_source(path, allow_synthetic=allow_synthetic,
+                               tagged_synthetic=synthetic_parquet(schema.metadata or {}))
+            selected = [column for column in columns if column in schema.names]
+            if not source.metadata.num_rows:
+                empty = source.read(columns=selected, use_threads=False)
+                yield empty.to_pandas(types_mapper=pd.ArrowDtype, ignore_metadata=True)
+                return
+            offset = 0
+            for batch in source.iter_batches(batch_size=AUDIT_BATCH_ROWS, columns=selected, use_threads=False):
+                frame = batch.to_pandas(types_mapper=pd.ArrowDtype, use_threads=False, ignore_metadata=True)
+                frame.index = pd.RangeIndex(offset, offset + len(frame))
+                offset += len(frame)
+                yield frame
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Could not read {path}: {exc}") from exc
+
+
 def producer_source(metadata):
     """Read Person 1's optional source record from Parquet schema metadata."""
     try:
@@ -265,19 +290,34 @@ def dataset_scope(paths, fingerprints, releases):
 
 
 def load_splits(paths, *, allow_synthetic=False, text_columns=TEXT_COLUMNS, require_metadata=True,
-                augmentation_inputs=(), clip_limits=()):
+                augmentation_inputs=(), clip_limits=(), scoring_split=None):
+    """Audit both text formats and retain only the raw views needed for scoring."""
     splits = {}
+    evidence = {}
+    clip_limits = tuple(sorted(clip_limits or ()))
+    columns = (*BASE_COLUMNS, *TEXT_COLUMNS, *METADATA_COLUMNS, *GROUP_COLUMNS)
     for split, path in paths.items():
         if path.suffix.lower() != ".parquet":
             raise ValueError(f"{split} split {path} must be a .parquet file.")
-        frame = read_table(path, allow_synthetic=allow_synthetic,
-                           columns=(*BASE_COLUMNS, *TEXT_COLUMNS, *METADATA_COLUMNS, *GROUP_COLUMNS))
-        splits[split] = validate_split(frame, f"{split} split {path}",
-                                       text_columns=text_columns, require_metadata=require_metadata)
-    return splits, audit_splits(splits, augmentation_inputs, clip_limits=clip_limits)
+        source = f"{split} split {path}"
+        discard = [] if scoring_split is None else [
+            column for column in TEXT_COLUMNS if split != scoring_split or column not in text_columns
+        ]
+        chunks = []
+        evidence[split] = {}
+        for batch in parquet_batches(path, columns, allow_synthetic=allow_synthetic):
+            frame = validate_split(batch, source, text_columns=text_columns, require_metadata=require_metadata,
+                                   row_offset=batch.index.start)
+            merge_evidence(evidence[split], split_evidence(frame, clip_limits))
+            chunks.append(frame.drop(columns=discard, errors="ignore"))
+        splits[split] = pd.concat(chunks, ignore_index=True)
+        if splits[split]["entry_id"].duplicated().any():
+            raise ValueError(f"{source} has duplicate entry IDs. Give each row a unique entry_id.")
+    return splits, audit_evidence(splits, evidence, augmentation_inputs, clip_limits)
 
 
 def overlap_evidence(frame):
+    """Return unique IDs and exact text digests with their populated row counts."""
     values, counts = {}, {}
     for column in (*OVERLAP_COLUMNS, "source_entry_id"):
         if column not in frame:
@@ -289,6 +329,25 @@ def overlap_evidence(frame):
         else:
             values[column] = {sha256(value.encode("utf-8")).digest() for value in present}
     return values, counts
+
+
+def merge_evidence(target, values):
+    """Accumulate per-column unique values across batches."""
+    for column, items in values.items():
+        target.setdefault(column, set()).update(items)
+
+
+def split_evidence(frame, clip_limits):
+    """Collect exact hashes and reproduce the pilot's optional clipping audit."""
+    evidence, _ = overlap_evidence(frame)
+    for column, limit in clip_limits:
+        head = (limit - 1) // 2
+        tail = limit - head - 1
+        evidence[f"{column}_clipped_{limit}"] = {
+            sha256((text if len(text) <= limit else text[:head] + "\n" + text[-tail:]).encode()).digest()
+            for text in frame[column]
+        }
+    return evidence
 
 
 def compare_evidence(left_name, right_name, left, right):
@@ -308,8 +367,15 @@ def compare_evidence(left_name, right_name, left, right):
 
 
 def audit_splits(splits, augmentation_inputs=(), *, clip_limits=None):
+    """Audit splits already held in memory, using the same evidence as streamed splits."""
+    clip_limits = tuple(sorted(clip_limits or ()))
+    evidence = {name: split_evidence(frame, clip_limits) for name, frame in splits.items()}
+    return audit_evidence(splits, evidence, augmentation_inputs, clip_limits)
+
+
+def audit_evidence(splits, evidence, augmentation_inputs, clip_limits):
+    """Compare complete split and augmentation evidence and describe any overlap."""
     statistics = {}
-    evidence = {}
     warnings = []
     for name, frame in splits.items():
         positives = int(frame["label"].sum())
@@ -325,25 +391,15 @@ def audit_splits(splits, augmentation_inputs=(), *, clip_limits=None):
                 f"{name} has {statistics[name]['unpaired_rows']} unpaired rows. "
                 "Pair overlap cannot be checked for those rows."
             )
-        evidence[name], _ = overlap_evidence(frame)
 
     checks = [compare_evidence(left, right, evidence[left], evidence[right])
               for left, right in combinations(splits, 2)]
-    for column, limit in sorted(clip_limits or ()):
-        # Match Person 2's head/newline/tail preprocessing for the pilot audit.
-        head = (limit - 1) // 2
-        tail = limit - head - 1
-        clipped = {
-            split: {
-                sha256((text if len(text) <= limit else text[:head] + "\n" + text[-tail:]).encode()).digest()
-                for text in frame[column]
-            }
-            for split, frame in splits.items()
-        }
+    for column, limit in clip_limits:
+        field = f"{column}_clipped_{limit}"
         for check in checks:
             left, right = check["splits"]
-            overlap = len(clipped[left] & clipped[right])
-            check["unique_overlaps"][f"{column}_clipped_{limit}"] = overlap
+            overlap = len(evidence[left][field] & evidence[right][field])
+            check["unique_overlaps"][field] = overlap
             check["has_overlap"] |= bool(overlap)
     augmentation_checks = []
     for name, path, inventory in augmentation_inputs:
@@ -365,8 +421,30 @@ def audit_splits(splits, augmentation_inputs=(), *, clip_limits=None):
 
 
 def read_augmentation(path, *, allow_synthetic=False):
-    frame = read_table(path, allow_synthetic=allow_synthetic,
-                       columns=(*REQUIRED_AUGMENTATION_COLUMNS, *OVERLAP_COLUMNS, "source_entry_id"))
+    """Summarize augmentation and audit text without retaining raw Parquet pages."""
+    columns = (*REQUIRED_AUGMENTATION_COLUMNS, *OVERLAP_COLUMNS, "source_entry_id")
+    if path.suffix.lower() != ".parquet":
+        return augmentation_coverage(read_table(path, allow_synthetic=allow_synthetic, columns=columns), path)
+    coverage = AugmentationCoverage(set(), set(), 0, True, True)
+    for frame in parquet_batches(path, columns, allow_synthetic=allow_synthetic):
+        chunk = augmentation_coverage(frame, path)
+        coverage.domains.update(chunk.domains)
+        coverage.attack_types.update(chunk.attack_types)
+        coverage.rows += chunk.rows
+        coverage.domains_complete &= chunk.domains_complete or not chunk.rows
+        coverage.attack_types_complete &= chunk.attack_types_complete or not chunk.rows
+        if chunk.total_rows is not None:
+            coverage.total_rows = (coverage.total_rows or 0) + chunk.total_rows
+        merge_evidence(coverage.overlap_values, chunk.overlap_values)
+        for column, count in chunk.evidence_rows.items():
+            coverage.evidence_rows[column] = coverage.evidence_rows.get(column, 0) + count
+    coverage.domains_complete &= bool(coverage.rows)
+    coverage.attack_types_complete &= bool(coverage.rows)
+    return coverage
+
+
+def augmentation_coverage(frame, path):
+    """Validate and summarize one portion of the augmentation inventory."""
     source = f"augmentation inventory {path}"
     require_columns(frame, ("domain", "attack_type"), source)
     validate_values(frame["domain"], lambda v: is_blank(v) or is_domain(v), source,

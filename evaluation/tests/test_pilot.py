@@ -7,7 +7,7 @@ import pytest
 
 from evaluation.src.artifacts import METADATA, PRODUCER, SYNTHETIC, staged_run, write_json
 from evaluation.src.metrics import VALIDATION_FPR_POLICY, binary_metrics, operating_metrics
-from evaluation.src.pilot import read_pilot_results, read_recorded_validation
+from evaluation.src.pilot import align_recorded_validation, read_pilot_results, read_recorded_validation
 
 
 @pytest.fixture
@@ -113,6 +113,55 @@ def test_recorded_validation_cannot_replace_live_validation(tmp_path):
     with pytest.raises(ValueError, match="matching evaluation marker"):
         with staged_run(tmp_path, "real", evaluation_split="val", prediction_source="recorded"):
             pytest.fail("recorded validation must publish in its own destination")
+
+
+def test_line_qwen_validation_matches_the_card_commit(tmp_path):
+    """Accept the line-Qwen producer's run ID only for the saved model version."""
+    card = {
+        "name": "line-qwen-v2", "family": "line-qwen", "view": "markdown",
+        "threshold": 0.5, "threshold_policy": VALIDATION_FPR_POLICY,
+        "git_sha": "a" * 40, "val_metrics": {"n": 2, "tp": 1, "fp": 0},
+    }
+    (tmp_path / "model_card.json").write_text(json.dumps(card), encoding="utf-8")
+    path = tmp_path / "predictions.csv"
+    header = "run_id,entry_id,pair_id,split,label,score,prediction,latency_ms,n_chars,n_tokens,truncated\n"
+    rows = "line-qwen-v2-aaaaaaa,p0,p,val,0,0.25,0,,,,\nline-qwen-v2-aaaaaaa,p1,p,val,1,0.75,1,,,,\n"
+    path.write_text(header + rows, encoding="utf-8")
+    result = read_recorded_validation(tmp_path)
+    assert result.specs[0].threshold == card["threshold"]
+    assert result.predictions["line-qwen-v2"].labels.tolist() == [0, 1]
+    path.write_text(header + rows.replace("aaaaaaa", "bbbbbbb"), encoding="utf-8")
+    with pytest.raises(ValueError, match="model named in model_card"):
+        read_recorded_validation(tmp_path)
+
+
+def test_recorded_refit_requires_the_matching_experiment_and_labels(tmp_path):
+    """Bind a refit alias to its published run, and reject mismatched pair data."""
+    revision = "c" * 40 + "-dirty"
+    card_path = tmp_path / "frozen-card.json"
+    card_path.write_text(json.dumps({
+        "name": "v1", "family": "sklearn", "view": "markdown", "threshold": 0.6, "git_sha": revision,
+        "params": {"source_run_id": "refit", "model": "logreg"}, "val_metrics": {"n_pairs": 1},
+    }), encoding="utf-8")
+    (tmp_path / "predictions.csv").write_text(
+        "run_id,entry_id,pair_id,split,label,score,prediction,latency_ms,n_chars,n_tokens,truncated\n"
+        "refit,p0,p,val,0,0.2,0,,,,\nrefit,p1,p,val,1,0.9,1,,,,\n", encoding="utf-8",
+    )
+    experiments = pd.DataFrame([{"run_id": "refit", "git_sha": revision, "view": "markdown",
+                                 "threshold": "0.6", "n_val": "2.0"}])
+    with pytest.raises(ValueError, match="model named in model_card"):
+        read_recorded_validation(tmp_path, card_path=card_path)
+    export = read_recorded_validation(tmp_path, card_path=card_path, experiments=experiments)
+    reordered = export.frame.iloc[::-1]
+    assert align_recorded_validation([export], reordered)["v1"].scores.tolist() == [0.9, 0.2]
+    for field, value in (("entry_id", "another"), ("pair_id", "another"), ("label", 1)):
+        invalid = export.frame.copy()
+        invalid.at[0, field] = value
+        with pytest.raises(ValueError, match="entry IDs, pair IDs or labels"):
+            align_recorded_validation([export], invalid)
+    for field, value in (("git_sha", "d" * 40), ("threshold", "0.61")):
+        with pytest.raises(ValueError, match="revision, view, cutoff or validation count"):
+            read_recorded_validation(tmp_path, card_path=card_path, experiments=experiments.assign(**{field: value}))
 
 
 def test_native_validation_allows_a_timing_sample_instead_of_imputing_latencies(tmp_path):
