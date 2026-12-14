@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Fixture checks, private sample rehearsal, or full validation and publication
+        description: Fixture, private sample, real training, or public release smoke test
         type: choice
-        options: [fixture, sample, real]
+        options: [fixture, sample, real, release-check]
         default: fixture
       run_prepare:
         description: Prepare data from source (real mode only)
@@ -27,7 +27,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release-check:
+    if: inputs.mode == 'release-check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Check published line and Qwen detectors on synthetic pages
+        env:
+          UV_TORCH_BACKEND: cpu
+          OMP_NUM_THREADS: "2"
+        run: |
+          uv venv --python 3.12
+          grep -E '^(torch|transformers)==' training/requirements.txt > "$RUNNER_TEMP/encoder.txt"
+          uv pip install -r app/requirements.txt -r "$RUNNER_TEMP/encoder.txt"
+          .venv/bin/python -m infra.check_release
   pipeline:
+    if: inputs.mode != 'release-check'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
